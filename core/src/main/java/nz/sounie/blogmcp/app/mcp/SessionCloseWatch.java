@@ -62,8 +62,12 @@ final class SessionCloseWatch implements McpServerTransportProvider {
 
     @Override
     public void close() {
-      transport.close();
-      onClosed.run();
+      try {
+        transport.close();
+      } finally {
+        // Reported even if the SDK's close throws, so the process can never stay alive but deaf.
+        onClosed.run();
+      }
     }
 
     @Override
