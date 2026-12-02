@@ -5,6 +5,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.stream.Stream;
 import nz.sounie.blogmcp.catalog.domain.post.CanonicalUrlNotOnSite;
 import nz.sounie.blogmcp.catalog.domain.post.Post;
 import nz.sounie.blogmcp.catalog.domain.post.PostId;
@@ -36,10 +37,14 @@ final class SyncRun {
   private final IntegrationEventPublisher events;
   private final PostWithdrawals withdrawals;
   private final Clock clock;
+  private final SyncStop stop;
 
   private final SyncCheckpoint checkpoint;
   private final Optional<Instant> checkpointBefore;
   private final Listing listing = new Listing();
+
+  /** The next page to fetch, or the page a stop left part-handled; empty after the last page. */
+  private Optional<PageCursor> unhandledPage = Optional.of(PageCursor.first());
 
   private int pagesFetched;
   private int published;
@@ -57,7 +62,8 @@ final class SyncRun {
       PostRepository posts,
       SyncCheckpointRepository checkpoints,
       IntegrationEventPublisher events,
-      Clock clock) {
+      Clock clock,
+      SyncStop stop) {
     this.site = site;
     this.mode = mode;
     this.source = source;
@@ -66,35 +72,65 @@ final class SyncRun {
     this.events = events;
     this.withdrawals = new PostWithdrawals(posts, events);
     this.clock = clock;
+    this.stop = stop;
     this.checkpoint = checkpoints.find(site.id()).orElseGet(() -> SyncCheckpoint.start(site.id()));
     this.checkpointBefore = checkpoint.changesSeenUpTo();
   }
 
   SyncReport run() {
     try {
-      fetchEveryPage();
+      fetchPages();
     } catch (SourceUnavailable e) {
       SyncOutcome outcome = pagesFetched == 0 ? SyncOutcome.FAILED : SyncOutcome.PARTIAL;
       return report(outcome, Optional.of(e.getMessage()));
     }
+    // A page left unhandled means a stop came first; the PARTIAL rules apply (app.md 3.10).
+    return unhandledPage
+        .map(page -> report(SyncOutcome.STOPPED, Optional.empty()))
+        .orElseGet(this::complete);
+  }
+
+  private SyncReport complete() {
     source.changeOrder().afterLastPage(this::advanceCheckpoint);
     mode.afterCompleteRun(this::reconcile);
     return report(SyncOutcome.COMPLETED, Optional.empty());
   }
 
-  private void fetchEveryPage() {
+  /** Fetches and handles each page in turn, until none is left or a stop is requested. */
+  private void fetchPages() {
     Optional<Instant> changedSince = mode.changedSince(checkpoint);
-    Optional<PageCursor> cursor = Optional.of(PageCursor.first());
-    while (cursor.isPresent()) {
-      SourcePage page = source.fetch(site, changedSince, cursor.get());
-      page.entries().forEach(this::handle);
-      pagesFetched++;
+    Stream.generate(() -> unhandledPage)
+        .takeWhile(Optional::isPresent)
+        .map(Optional::get)
+        .takeWhile(cursor -> !stop.stopRequested())
+        .forEach(cursor -> handlePage(source.fetch(site, changedSince, cursor)));
+  }
+
+  /**
+   * Handles the page's entries until a stop is requested; the entry in flight always finishes. Only
+   * a page whose every entry was handled moves the checkpoint and the cursor on.
+   */
+  private void handlePage(SourcePage page) {
+    pagesFetched++;
+    List<SourceEntry> entries = page.entries();
+    int handled =
+        entries.stream()
+            .takeWhile(entry -> !stop.stopRequested())
+            .map(this::handled)
+            .toList()
+            .size();
+    if (handled == entries.size()) {
       source.changeOrder().afterPageHandled(this::advanceCheckpoint);
-      cursor = page.next();
+      unhandledPage = page.next();
     }
   }
 
   // --- entries ---------------------------------------------------------------------------------
+
+  private SourceEntry handled(SourceEntry entry) {
+    handle(entry);
+    return entry;
+  }
 
   private void handle(SourceEntry entry) {
     listing.record(entry);

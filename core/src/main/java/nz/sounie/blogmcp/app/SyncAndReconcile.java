@@ -18,6 +18,7 @@ public final class SyncAndReconcile implements Runnable {
   /** A named step of a run. */
   private record Step(String name, Runnable action) {}
 
+  private final StopRequest stop;
   private final PrintStream errors;
   private final List<Step> scheduledRun;
   private final AtomicReference<List<Step>> nextRun;
@@ -29,16 +30,7 @@ public final class SyncAndReconcile implements Runnable {
    */
   public SyncAndReconcile(
       Consumer<SyncMode> sync, Runnable reconcile, SyncMode firstRunMode, PrintStream errors) {
-    Objects.requireNonNull(sync, "sync");
-    Objects.requireNonNull(firstRunMode, "firstRunMode");
-    Step reconcileStep = new Step("reconcile", Objects.requireNonNull(reconcile, "reconcile"));
-    this.errors = Objects.requireNonNull(errors, "errors");
-    this.scheduledRun =
-        List.of(new Step("sync", () -> sync.accept(SyncMode.INCREMENTAL)), reconcileStep);
-    this.nextRun =
-        new AtomicReference<>(
-            List.of(
-                reconcileStep, new Step("sync", () -> sync.accept(firstRunMode)), reconcileStep));
+    this(sync, reconcile, firstRunMode, new StopRequest(), errors);
   }
 
   /**
@@ -52,12 +44,25 @@ public final class SyncAndReconcile implements Runnable {
       SyncMode firstRunMode,
       StopRequest stop,
       PrintStream errors) {
-    throw new UnsupportedOperationException("not implemented yet");
+    Objects.requireNonNull(sync, "sync");
+    Objects.requireNonNull(firstRunMode, "firstRunMode");
+    Step reconcileStep = new Step("reconcile", Objects.requireNonNull(reconcile, "reconcile"));
+    this.stop = Objects.requireNonNull(stop, "stop");
+    this.errors = Objects.requireNonNull(errors, "errors");
+    this.scheduledRun =
+        List.of(new Step("sync", () -> sync.accept(SyncMode.INCREMENTAL)), reconcileStep);
+    this.nextRun =
+        new AtomicReference<>(
+            List.of(
+                reconcileStep, new Step("sync", () -> sync.accept(firstRunMode)), reconcileStep));
   }
 
+  /** Runs this run's steps in turn; once a stop is requested, no further step starts. */
   @Override
   public void run() {
-    nextRun.getAndSet(scheduledRun).forEach(this::isolated);
+    nextRun.getAndSet(scheduledRun).stream()
+        .takeWhile(step -> !stop.stopRequested())
+        .forEach(this::isolated);
   }
 
   /** A failing step is logged and never stops the next step or a later run. */

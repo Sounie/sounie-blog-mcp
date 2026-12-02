@@ -59,11 +59,11 @@ stateDiagram-v2
 | State | Entered when | What runs | Leaves with |
 |---|---|---|---|
 | **Starting** | The client launches the jar; `Main.main` begins. | The startup sequence (section 4), on `main`. Nothing is on stdout yet. | **Serving**, or **Exited** with status 1 on a configuration, data-directory or provider failure. |
-| **Serving** | The MCP server is started and the job is scheduled. | Tool calls on SDK threads; the job on `sync-and-reconcile`; `main` waits for the end of the session; (target) the parent watch. | **Stopping**, on any shutdown trigger (section 7). |
+| **Serving** | The MCP server is started and the job is scheduled. | Tool calls on SDK threads; the job on `sync-and-reconcile`; `main` waits for the end of the session; the parent watch. | **Stopping**, on any shutdown trigger (section 7). |
 | **Stopping** | The first shutdown trigger. Later triggers join the same sequence; it runs once. | The shutdown sequence (section 7): no new work, the job stops at its next unit boundary, the server closes, the embedder drains. Every wait is bounded. | **Exited**. |
 | **Exited** | The JVM ends. | Nothing. Leftover `*.tmp` files are swept at the next start, and the next startup reconcile picks up unfinished indexing. | Exit status (below). |
 
-**Exit status (target; settled in phase 1, ADR 0012).** The rule: non-zero means "the client may still be there and should
+**Exit status (settled in phase 1, ADR 0012).** The rule: non-zero means "the client may still be there and should
 restart me". Each `ExitTrigger` owns its status (app.md 3.10).
 
 | How the session ended | Trigger | Status | Why |
@@ -76,12 +76,6 @@ restart me". Each `ExitTrigger` owns its status (app.md 3.10).
 | SIGTERM or SIGINT | `SIGNALLED` | the JVM's: 143 or 130 | The client asked for it and restarts nothing. Status 0 is not pursued: it would need `Runtime.halt` (skipping the other hooks, including the Gemma2 model directory's `deleteOnExit`) or the unsupported `sun.misc.Signal`. |
 | SIGKILL | none | set by the OS | No hook runs. |
 
-> **Current behaviour (until phase 1):** only end of file on stdin and SIGTERM/SIGINT end the session.
-> End of file exits with 0. A signal exits with the JVM's own signal status (commonly 128 + signal, e.g.
-> 143; UNVERIFIED). There is no non-zero status for a failed transport: when the SDK's reader stops on a
-> bad line or a read error, the process stays in **Serving** forever without answering (production,
-> 2026-12-02).
-
 ## 3. Threads and owners
 
 | Thread | Daemon | Started by | Stopped by | Runs |
@@ -90,17 +84,12 @@ restart me". Each `ExitTrigger` owns its status (app.md 3.10).
 | MCP SDK reader and writer | Irrelevant: nothing relies on them to keep the JVM alive (app.md R-1) | The SDK, when `BlogMcpServer.start` builds the server on `StdioServerTransportProvider`. | The SDK: every exit from the reader loop (end of file, a bad or oversized line, an `IOException`) runs `session.close()`, which `BlogMcpServer` reports as the session closing. Also `closeGracefully()` in the shutdown sequence. | Reading JSON-RPC lines from the watched stdin, writing replies to the guarded stdout, dispatching tool calls. |
 | `sync-and-reconcile` | yes | `Wiring.schedule` through `ExecutorJobTimer.runNowThenEvery` (one-thread scheduled executor). | The shutdown sequence: `StopRequest.request()`, then `ExecutorJobTimer.awaitStopped(10 s)` (`shutdown()`, never an interrupt, then `awaitTermination`) (section 6). | The job (section 5): every step, every post's indexing (the bus is synchronous), and every refresh. Runs never overlap. |
 | Embedding worker pool `onnx-embedding-N` | yes | `OnnxEmbedder` (onnx provider only), on first use; one per processor, idle workers time out after 1 s. | `OnnxEmbedder.shutDown`: after the gate is shut, the pool is stopped (queued segments dropped) and awaited within the same wait. | LangChain4j `embedAll` segments inside ONNX Runtime. The `gemma2` provider runs inference on the calling thread; `gemma2-server` calls LM Studio over HTTP on the calling thread. |
-| Shutdown hook (`ShutdownHook`) | n/a (a hook) | Registered by `Main` right after `Wiring.assemble`; started by the JVM on `System.exit`, SIGTERM or SIGINT. | Returns when the shutdown sequence has finished (at most 20 s). | Reports `SIGNALLED` (ignored if the session already ended), then runs or joins the shutdown sequence. After our own `System.exit` the sequence is already done, so it returns at once. |
+| Shutdown hook (`ShutdownHook`) | n/a (a hook) | Registered by `Main` once the server has started and the shutdown sequence is built; started by the JVM on `System.exit`, SIGTERM or SIGINT. | Returns when the shutdown sequence has finished (at most 20 s). | Reports `SIGNALLED` (ignored if the session already ended), then runs or joins the shutdown sequence. After our own `System.exit` the sequence is already done, so it returns at once. |
 | Parent watch (`ParentWatch`) | n/a (a JDK callback) | `Main`, during startup. | Ends with the process. | Reports `PARENT_GONE` through `onExit()` on the handle from `ProcessHandle.current().parent()`, taken once at startup. Proved on macOS and Linux by AC-APP-61, so there is no fallback. With no parent at startup, one stderr line and no watch. |
-
-> **Current behaviour (until phase 1):** `main` waits only for end of file (`EndOfInputWatch.awaitEnd`).
-> On exit, `ExecutorJobTimer.close()` calls `shutdownNow()`, which interrupts the job thread without
-> waiting for it, and `System.exit` then ends the daemon thread wherever it is. The shutdown hook only
-> drains the embedder. There is no parent watch.
 
 ## 4. Startup sequence
 
-All on `main`, in order. Step 1 runs in `Main.main`, the rest in `Main.serveUntilEndOfInput`:
+All on `main`, in order. Step 1 runs in `Main.main`, the rest in `Main.serveUntilSessionEnd`:
 
 1. **Guard stdout.** `StdoutGuard.install()` captures the real stdout for the transport and points
    `System.out` at stderr.
@@ -110,19 +99,31 @@ All on `main`, in order. Step 1 runs in `Main.main`, the rest in `Main.serveUnti
 4. **Create the data directory.** On failure: one message, status 1.
 5. **Discover the provider.** `EmbeddingProviderDiscovery`: exactly one on the classpath, or startup
    fails with status 1 (an uncaught exception, so stderr shows a stack trace).
-6. **Assemble the wiring.** `Wiring.assemble` opens the file repositories, which sweep `*.tmp` files and
-   **quarantine** unreadable files as `*.corrupt` (giving `StorageHealth`). It opens the vector index
-   for the provider's profile, and builds the use cases, the event bus with `CatalogEventListener`, and
-   the job.
-7. **Register the shutdown hook** (`ShutdownDrain` over the provider).
-8. **Start the server.** `BlogMcpServer.start` on the watched stdin and the guarded stdout, with the tools
-   the provider supports. From here tool calls are answered from the persisted data.
-9. **Schedule the job.** `JobTimer.runNowThenEvery(syncInterval, job)`: the startup run begins at once.
-10. **(Target, phase 1) Start watching for the end of the session:** the watched stdin and the server's session close
-    (both wired in step 8), and the parent process.
-11. **Wait** for the end of the session (section 7).
+6. **Assemble the wiring.** `Main` creates the `SessionEnd` and the `StopRequest`. `Wiring.assemble`
+   opens the file repositories, which sweep `*.tmp` files and **quarantine** unreadable files as
+   `*.corrupt` (giving `StorageHealth`). It opens the vector index for the provider's profile, and builds
+   the use cases, the event bus with `CatalogEventListener`, and the job, whose steps consult the
+   `StopRequest`.
+7. **Register the shutdown hook.** `ShutdownSequence` is built over the stop request, the timer, the
+   server's `close` (a no-op until step 8 has started the server) and `ShutdownDrain`; `ShutdownHook` runs
+   it on SIGTERM or SIGINT. It is registered **before** the server starts, so a client that signals as
+   soon as `initialize` is answered still gets the shutdown sequence (AC-APP-60).
+8. **Start the server.** `BlogMcpServer.start` on the watched stdin (`EndOfInputWatch`, reporting to the
+   session end) and the guarded stdout, with the tools the provider supports, and a callback that reports
+   `READER_STOPPED` when the SDK's session closes. From here tool calls are answered from the persisted
+   data.
+9. **Start the parent watch** on `ProcessHandle.current().parent()`, or write one stderr line if there is no
+   parent.
+10. **Schedule the job.** `JobTimer.runNowThenEvery(syncInterval, job)`: the startup run begins at once.
+11. **Wait** for the end of the session (`SessionEnd.await`, section 7), run the shutdown sequence, then
+    leave with the trigger's status. (The trigger's description was already written by the thread that
+    reported it, through `SessionEnd.whenEnded`, registered when the session end was created in step 6.)
 
 The server enters **Serving** at step 8; a tool call may arrive before the startup run has done anything.
+A trigger reported before step 11 (for example, a bad line before the job is scheduled) is recorded and
+handled when `main` reaches the wait. A signal between steps 7 and 10 runs the sequence at once; `main`'s
+later scheduling of the job is then refused by the shut-down timer, which `main` reports as an uncaught
+exception while the JVM is already exiting with the signal's status.
 
 ## 5. The sync-and-reconcile job
 
@@ -206,12 +207,12 @@ the process exits around it (phase 3 bounds the fetch itself).
 Phase 1 builds this stop-between-units mechanism once (app.md 3.10, ADR 0012). It is one port per context,
 `catalog.application.SyncStop` and `search.application.ReconcileStop`, both implemented by the app's
 `StopRequest`. The job's steps, `SyncAllSites`, `SyncRun` and `ReconcileIndex` consult it at each unit
-boundary. A stopped
-sync reports `STOPPED`. Phase 6's refresh timebox reuses it.
+boundary, each loop ending with `takeWhile(unit -> !stop.stopRequested())`. A stopped sync reports
+`STOPPED`; every configured site still gets a report. A stop during the withdrawal of a removed site's
+posts leaves the rest for the next run, which finds the site still removed. Phase 6's refresh timebox
+reuses the ports.
 
-> **Current behaviour (until phase 1):** the job is interrupted (`shutdownNow`), not stopped at a
-> boundary, and the process exits without waiting for it. A post that was embedded but not yet saved may
-> be lost (the interrupted job can still finish it during the 5 s drain), a `.tmp` file may be left behind, and the next start's reconcile redoes the work.
+`ExecutorJobTimer.close()` also uses `shutdown()`, so no path through the timer interrupts a run.
 
 ## 7. Shutdown
 
@@ -220,25 +221,25 @@ sync reports `STOPPED`. Phase 6's refresh timebox reuses it.
 Any of these ends **Serving**. Each detector reports an `ExitTrigger` to `SessionEnd`; the first one wins
 and later ones change nothing. One JVM hazard remains: a signal arriving while `main` runs the sequence
 starts JVM shutdown, so `main`'s later `System.exit` blocks and the status comes from the signal (see 7.2).
-Every trigger writes one stderr line with its description.
+The winning trigger writes one stderr line with its description. The thread that reports it writes the
+line (`SessionEnd.whenEnded`) before its report returns, so the shutdown hook announces a signal before it
+runs the sequence, even if the JVM halts before `main` wakes.
 
-| Trigger | Detected by | Status (target) |
+| Trigger | Detected by | Status |
 |---|---|---|
 | stdin reaches end of file (`INPUT_CLOSED`) | The watched stdin (`EndOfInputWatch`) | 0 |
 | A read from stdin fails with an `IOException` (`INPUT_FAILED`) | The watched stdin, which reports it and rethrows it to the SDK unchanged | 74 |
-| The SDK's session closes for any other reason (`READER_STOPPED`): a bad line (blank, non-JSON, `{"hello":1}`, a batch `[]`), a line over 16 MB, or any other close | `BlogMcpServer` observes the session transport closing (the SDK 2.0.1 exposes no close callback; proved by AC-APP-58; app.md 3.10). On end of file or a read error, the watched stdin reports first, so the more precise trigger wins. | 76 |
+| The SDK's session closes for any other reason (`READER_STOPPED`): a bad line (blank, non-JSON, `{"hello":1}`, a batch `[]`), a line over 16 MB, or any other close | `BlogMcpServer` observes the session transport closing through `SessionCloseWatch`, a decorator of the SDK's transport provider that wraps each session transport (the SDK exposes no close callback; proved against the real SDK by AC-APP-58; app.md 3.10). On end of file or a read error, the watched stdin reports first, so the more precise trigger wins. | 76 |
 | SIGTERM or SIGINT (`SIGNALLED`) | The JVM shutdown hook | the JVM's (143 or 130) |
 | The parent process dies, with stdin still open (`PARENT_GONE`) | The parent watch | 0 |
 
 Ending the session on a dead reader is the spec's **server-initiated shutdown** ("The server MAY initiate
 shutdown by closing its output stream to the client and exiting."); the non-zero status lets the client's restart clause apply.
 
-> **Current behaviour (until phase 1):** `EndOfInputWatch` only counts down when `read()` returns -1.
-> After a bad line or a read error the SDK closes the session but `main` keeps waiting: the process is
-> alive and deaf. A process whose parent died but whose stdin never closed lives on (one outlived its
-> client by about 20 days).
+`EndOfInputWatch` treats a zero-length read as no read at all (it answers 0 without reading), so a stream
+that answers -1 to it cannot be mistaken for end of file.
 
-### 7.2 Sequence (target)
+### 7.2 Sequence
 
 ```mermaid
 sequenceDiagram
@@ -279,10 +280,6 @@ process with no hook, losing at most the post in flight (data stays consistent t
 waits only for the sequence (job, server and drain), never for `main`'s exit, or the JVM would deadlock
 until SIGKILL. `SIGNALLED.leave` calls nothing for the same reason.
 
-> **Current behaviour (until phase 1):** on end of file the order is: interrupt the job
-> (`ExecutorJobTimer.close`), `closeGracefully()`, `System.exit(0)`, then the hook drains the embedder for
-> up to 5 s. On SIGTERM or SIGINT only the drain runs; the job thread dies mid-post.
-
 ## 8. Error containment
 
 | Where | Target |
@@ -303,13 +300,13 @@ until SIGKILL. `SIGNALLED.leave` calls nothing for the same reason.
 
 | Failure | Target handling | Current handling | Phase |
 |---|---|---|---|
-| A bad input line (blank, non-JSON, batch, over 16 MB) | The SDK closes the session, which ends it (`READER_STOPPED`); shutdown sequence; status 76; the client restarts the server. | The SDK closes the session; `main` waits forever; the process is alive and deaf. | 1 |
-| A stdin read error | As a bad line, but `INPUT_FAILED`, status 74. | As a bad line. | 1 |
-| stdin closed (normal end) | Shutdown sequence, post in flight saved, status 0. | Exits 0, but the job is interrupted mid-post; the next start redoes it. | 1 |
-| SIGTERM or SIGINT | Shutdown sequence (run or joined by the hook), post in flight saved, the JVM's signal status (143 or 130). | The hook only drains the embedder; JVM signal status. | 1 |
+| A bad input line (blank, non-JSON, batch, over 16 MB) | The SDK closes the session, which ends it (`READER_STOPPED`); shutdown sequence; status 76; the client restarts the server. | As target. | 1 |
+| A stdin read error | As a bad line, but `INPUT_FAILED`, status 74. | As target. | 1 |
+| stdin closed (normal end) | Shutdown sequence, post in flight saved, status 0. | As target. | 1 |
+| SIGTERM or SIGINT | Shutdown sequence (run or joined by the hook), post in flight saved, the JVM's signal status (143 or 130). | As target. | 1 |
 | SIGKILL | No hook. Atomic writes, `.tmp` swept at next start, startup reconcile resumes indexing. | Same. | none |
-| The parent process vanished, stdin still open | The parent watch triggers the shutdown sequence; status 0. | Lives on indefinitely (20-day orphan). | 1 |
-| The job does not reach a unit boundary within 10 s (e.g. a long model call or a stalled fetch) | One stderr line, then the shutdown continues; nothing half-written. | Not applicable: there is no wait. | 1 |
+| The parent process vanished, stdin still open | The parent watch triggers the shutdown sequence; status 0. | As target. | 1 |
+| The job does not reach a unit boundary within 10 s (e.g. a long model call or a stalled fetch) | One stderr line, then the shutdown continues; nothing half-written. | As target. | 1 |
 | A model call outlasts the 5 s drain | `TIMED_OUT` logged, exit continues; a residual native-crash risk remains. | Same. | none |
 | An `Error` in a job step | Logged; later runs continue (or the fatal-`Error` policy applies). | Escapes; the schedule is silently cancelled. | 2 |
 | An `Error` in a tool handler | Tool-error reply (or the fatal-`Error` policy applies). | Escapes to the SDK; the client may wait for a reply. | 2 |

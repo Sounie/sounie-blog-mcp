@@ -63,7 +63,7 @@ layers and constructs their adapters. The persistence adapters live in each cont
 | Sync interval setting | What the config file says about the interval, before validation: `Omitted`, `WholeHours(n)` or `Unparseable(text)`. A value below 1 hour, or an unparseable one, is a configuration violation, reported together with the other violations. | `SyncIntervalSetting` (sealed, `catalog.domain.site`) |
 | Stdout guard | Keeps stdout for protocol only. At startup, the real stdout is captured and handed to the transport (`StdioServerTransportProvider(mapper, in, out)`), and `System.out` is redirected to stderr. A stray `println`, ours or a library's, therefore can never corrupt the protocol. | `StdoutGuard` (`app`) |
 | End of input | Stdin reaching end of file, meaning Claude has gone away. Our wrapper around the stdin stream given to the transport detects it, and (phase 1) also a read that fails with an `IOException`, which it reports and then rethrows unchanged. It reports each as an exit trigger. | `EndOfInputWatch` (`app`) |
-| Session end | (phase 1) The moment the MCP session can no longer serve, whatever the cause. It is recorded **once**: the first exit trigger reported wins, and later ones change nothing. `main` waits for it. | `SessionEnd` (`app`): `report(ExitTrigger)`, `await()` returning the winning trigger |
+| Session end | (phase 1) The moment the MCP session can no longer serve, whatever the cause. It is recorded **once**: the first exit trigger reported wins, and later ones change nothing. `main` waits for it. The winning trigger's description is written by the thread that reports it, before that report returns, so a signal is announced even if the JVM halts before `main` wakes. | `SessionEnd` (`app`): `report(ExitTrigger)`, `await()` returning the winning trigger, `whenEnded(action)` |
 | Exit trigger | (phase 1) Why the session ended. A closed set; each variant owns its stderr description and its exit status:<br>• `INPUT_CLOSED`: stdin reached end of file. Status 0;<br>• `PARENT_GONE`: the parent process died with stdin still open. Status 0;<br>• `INPUT_FAILED`: a read from stdin threw an `IOException`. Status 74;<br>• `READER_STOPPED`: the SDK's session closed without end of file or a read error (a bad line, an oversized line, or any other session close). Status 76;<br>• `SIGNALLED`: SIGTERM or SIGINT. No status of ours: the JVM is already exiting with its signal status (143 or 130). | `ExitTrigger` (enum, `app`), `leave(ProcessExit)` |
 | Exit status rule | (phase 1) **Non-zero means "the client may still be there and should restart me".** So 0 when the client has gone (end of input, parent gone), non-zero when we stopped serving a client that may still be waiting (74, 76, from `sysexits.h`: `EX_IOERR`, `EX_PROTOCOL`). Status 1 stays "startup failed". A signal's status is the JVM's and is not ours to choose (3.10). | `ExitTrigger` |
 | Process exit | (phase 1) Our port for ending the process with a status. Production: `System::exit`. Tests use a recording fake. | `ProcessExit` (functional interface, `app`) |
@@ -254,9 +254,10 @@ How the running process starts, runs its job and stops, target and current: [`do
 7. `JobTimer.runNowThenEvery(syncInterval, syncAndReconcile)`. The first run is the **startup run**: the startup reconcile, then a
    sync in `StorageHealth.startupSyncMode()`, then a reconcile. Later runs are **scheduled runs**: a sync in `INCREMENTAL`, then a
    reconcile. The server already answers from the persisted index while the first run is in progress.
-8. Wait for end of input. Then call `closeGracefully()` on the server and `System.exit(0)`. `Main` does not rely on the transport's
-   threads to keep the JVM alive, and the timer's thread is a daemon. **Phase 1 replaces this step** (3.10): start the parent
-   watch, wait for the **session end**, run the **shutdown sequence**, then leave with the exit trigger's status.
+8. (Phase 1, 3.10) Start the parent watch, wait for the **session end**, run the **shutdown sequence**, then leave with the exit
+   trigger's status. `Main` does not rely on the transport's threads to keep the JVM alive, and the timer's thread is a daemon.
+   (Phase 1 also builds the server on the watched stdin, `EndOfInputWatch.wrap(System.in, session)`, and with a session-close
+   callback; lifecycle.md section 4 gives the exact startup order.)
 
 A run in progress at exit, or a SIGTERM, needs no special handling **for data**: every write is atomic and nothing is buffered (3.3),
 so the worst case is that the next start's sync repeats a little work.
@@ -265,8 +266,9 @@ so the worst case is that the next start's sync repeats a little work.
 while the daemon job thread may still be inside `OrtSession.run`, and the process crashes with SIGSEGV (seen with the `gemma2` jar
 during image indexing; text embedding with `onnx` or `gemma2` can hit it too). The MCP stdio lifecycle reaches this on every
 normal stop: the client closes stdin, then sends SIGTERM. The minimal fix is a **shutdown drain**:
-- Right after step 5, `Main` registers `ShutdownDrain` as a JVM shutdown hook over the provider instance. One hook covers
-  `System.exit` and the signals, so the exit path in step 8 is unchanged.
+- `Main` registers `ShutdownDrain` as a JVM shutdown hook over the provider instance. One hook covers
+  `System.exit` and the signals. (Phase 1: the drain is the last step of the shutdown sequence, which the `ShutdownHook`
+  runs or joins; 3.10.)
 - The hook calls `EmbeddingProvider.shutDown(ShutdownDrain.MAX_WAIT)` (5 s). The SPI method lives on the search-owned provider
   SPI because only search's provider knows its native state. `app`, the only caller, needs no port of its own (ADR 0006).
 - Inside the in-process providers, `ModelGate` (search glossary) makes the decision. It **first** refuses new calls, **then**
@@ -282,7 +284,7 @@ normal stop: the client closes stdin, then sends SIGTERM. The minimal fix is a *
   still crash. The exit stays bounded instead of hanging (AC-APP-12). The same holds for a session's first model use:
   the lazy model load (and, for images, the vision encoder load) and the first inference run in one gate call, which
   can take longer than 5 s. This is a bounded residual risk.
-- `ExecutorJobTimer.close()` is unchanged. It interrupts the job thread, which does not stop native inference. For
+- `ExecutorJobTimer.close()` interrupted the job thread until phase 1 (now it never interrupts; 3.10), which does not stop native inference. For
   `onnx`, LangChain4j's `embedAll` runs its segments on worker threads, and an interrupted job thread leaves the gate while
   those workers are still inside ONNX Runtime. `OnnxEmbedder` therefore builds the model on a worker pool it owns (daemon
   threads, sized like LangChain4j's default, so ADR 0005's parallelism is unchanged). Its shutdown closes the gate, then
@@ -441,6 +443,7 @@ description and its status. The job stops through each context's stop port (`Syn
 ```
 Main (straight line, after the 3.4 startup steps):
   SessionEnd session = new SessionEnd()
+  session.whenEnded(trigger -> errors.println(trigger.description()))  // on the reporting thread (implementation, AC-APP-60)
   StopRequest stop = new StopRequest()                         // given to Wiring, so the use cases see it
   ShutdownSequence sequence = new ShutdownSequence(stop, timer, server, drain, errors)
   register ShutdownHook(session, sequence)                     // replaces registering ShutdownDrain directly
@@ -448,7 +451,6 @@ Main (straight line, after the 3.4 startup steps):
   ProcessHandle.current().parent().ifPresentOrElse(p -> ParentWatch.start(p, session), logNoParent)
   schedule the job
   ExitTrigger trigger = session.await()
-  errors.println(trigger.description())
   sequence.run()
   trigger.leave(System::exit)
 ```

@@ -10,6 +10,6 @@ public final class ParentWatch {
 
   /** Reports {@code PARENT_GONE} to the session end once the parent has exited. */
   public static void start(ProcessHandle parent, SessionEnd session) {
-    throw new UnsupportedOperationException("not implemented yet");
+    parent.onExit().thenRun(() -> session.report(ExitTrigger.PARENT_GONE));
   }
 }
