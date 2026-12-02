@@ -70,8 +70,8 @@ layers and constructs their adapters. The persistence adapters live in each cont
 | Session closed (reader stopped) | (phase 1) The SDK's stdio session closing for any reason. SDK 2.0.1 closes the session on every exit from its reader loop and offers no callback, so `BlogMcpServer` observes the session transport's close itself and calls a callback that `app` supplies. A close caused by our own shutdown arrives after the session end is recorded, so it changes nothing. | `BlogMcpServer.start(..., Runnable onSessionClosed)` (`app.mcp`) |
 | Parent watch | (phase 1) Ends the session when the process that launched us dies, as LSP's `processId` rule does. The parent handle is taken **once** at startup with `ProcessHandle.current().parent()`, and its `onExit()` reports `PARENT_GONE`. If startup finds no parent, one stderr line says so and the server runs without a parent watch. | `ParentWatch` (`app`) |
 | Unit of work | (phase 1) The smallest piece of job work that is finished once started: a sync step, a page fetch, a post (a page entry or a withdrawal, including its indexing through the synchronous bus), or one reconcile decision. A **unit boundary** is the point between two units. | lifecycle.md 5.1 |
-| Stop signal | (phase 1) Tells long-running work whether a stop has been requested. Work consults it only at unit boundaries, so the unit in flight always finishes. Phase 6's refresh timebox is another source of the same signal. | `StopSignal` (`shared.job`, JDK only): `stopRequested()`, `untilStopped(Stream<T>)`, `NEVER` |
-| Stop request | (phase 1) The app's stop signal for the job: set once by the shutdown sequence, never cleared. | `StopRequest` (`app`, implements `StopSignal`), `request()` |
+| Sync stop / reconcile stop | (phase 1) Each context's own one-method port, telling long-running work whether a stop has been requested. Work consults it only at unit boundaries, so the unit in flight always finishes. Each loop over units ends with `takeWhile(unit -> !stop.stopRequested())`; there is no shared helper. Phase 6's refresh timebox will implement both ports too. | `SyncStop` (`catalog.application`), `ReconcileStop` (`search.application`): `stopRequested()`, `NEVER` |
+| Stop request | (phase 1) The app's stop for the job: set once by the shutdown sequence, never cleared. It implements both ports, and `SyncAndReconcile` reads it directly between steps. | `StopRequest` (`app`, implements `SyncStop` and `ReconcileStop`), `request()` |
 | Stop between units | (phase 1) How the job ends on shutdown: no new run, step, page or post starts; the post in flight finishes embedding and is saved; then the job thread reports that it has stopped. Not the whole run (owner decision). | `StopRequest`, `JobTimer.awaitStopped` |
 | Job stop | (phase 1) The result of waiting for the job: `STOPPED` (the running run returned, or none was running) or `STILL_RUNNING` (the bound passed). `STILL_RUNNING` writes one stderr line; the shutdown continues. | `JobStop` (enum, `app`) |
 | Shutdown sequence | (phase 1) What runs once the session has ended, **once** per process: request the stop and wait for the job (at most 10 s), close the server (at most 2 s), drain the embedder (the shutdown drain, at most 5 s). The first caller runs it; any later caller (the shutdown hook during a signal, or `main` after the hook began) waits for it to finish, at most 20 s. | `ShutdownSequence` (`app`), `JOB_WAIT`, `MAX_TOTAL` |
@@ -436,7 +436,7 @@ client by about 20 days. In both cases `main` waited only for end of file. Separ
 
 **Shape.** Several *detectors* report an `ExitTrigger` to one `SessionEnd`; the first wins. `main` waits for it, runs the one
 `ShutdownSequence`, then calls `trigger.leave(processExit)`. No caller asks "which trigger was it?": each trigger owns its
-description and its status. The job stops through a `StopSignal` that the work consults only between units.
+description and its status. The job stops through each context's stop port (`SyncStop`, `ReconcileStop`), which the work consults only between units.
 
 ```
 Main (straight line, after the 3.4 startup steps):
@@ -463,14 +463,14 @@ Main (straight line, after the 3.4 startup steps):
 | Exit status | `ExitTrigger.leave(ProcessExit)` | `INPUT_CLOSED` and `PARENT_GONE` call `exit(0)`; `INPUT_FAILED` calls `exit(74)`; `READER_STOPPED` calls `exit(76)`; `SIGNALLED` calls nothing, because the JVM is already exiting with its own signal status and `System.exit` would only block. The rule is in the glossary ("Exit status rule"). |
 | The shutdown steps, their order and their bounds | `ShutdownSequence` | 1. `stop.request()`, then `timer.awaitStopped(JOB_WAIT = 10 s)`, and the `JobStop` writes one line if `STILL_RUNNING`. 2. `server.close()`, bounded at 2 s inside `BlogMcpServer` (one line, then an immediate close, if it times out). 3. `ShutdownDrain.run()` (5 s, unchanged). It runs once per process: later callers wait for completion, at most `MAX_TOTAL = 20 s`. Each step's outcome is already a type (`JobStop`, `EmbedderShutdown`), so the sequence has no branches. |
 | Waiting for the job, without interrupting it | `ExecutorJobTimer.awaitStopped(bound)` | `shutdown()` (not `shutdownNow()`): the periodic task is cancelled, the running run is **not** interrupted, then `awaitTermination(bound)`. Never interrupting matters: an interrupt can abort an NIO file write half-way (the channel closes), leaving a `.tmp` and no saved post, which is exactly what the clean stop must avoid. The thread stays a daemon, so a run that outlives the bound ends with the process. |
-| What "a unit" is, and stopping between them | `StopSignal.untilStopped(stream)` (`shared.job`), used at each loop over units | `untilStopped` is `takeWhile(x -> !stopRequested())`: the stream ends before the next unit, never inside one. Used by:<br>• `SyncAndReconcile`: over a run's steps;<br>• `SyncAllSites`: over the posts of a removed site;<br>• `SyncRun`: before each page fetch and over each page's entries;<br>• `ReconcileIndex`: over the plan's decisions.<br>`IndexPost` and `CatalogEventListener` are unchanged: a post's indexing runs inside its sync unit, through the synchronous bus. |
+| What "a unit" is, and stopping between them | Each loop over units, with its context's port: `SyncStop` (`catalog.application`), `ReconcileStop` (`search.application`), or the app's `StopRequest` | Each loop ends with `takeWhile(unit -> !stop.stopRequested())`, so the stream ends before the next unit, never inside one. There is no shared helper: `search` may not see `shared` (`LayeringTest.search_core_does_not_see_the_published_language`), and each loop's boundary is already covered by its own AC (63, 64, 65), so a helper would add a type without removing a test. The loops are:<br>• `SyncAndReconcile`, over a run's steps (`StopRequest`);<br>• `SyncAllSites`, over the posts of a removed site (`SyncStop`);<br>• `SyncRun`, reached through `SyncSite`, before each page fetch and over each page's entries (`SyncStop`);<br>• `ReconcileIndex`, over the plan's decisions (`ReconcileStop`).<br>`IndexPost` and `CatalogEventListener` are unchanged: a post's indexing runs inside its sync unit, through the synchronous bus. |
 | What a stopped sync reports | `SyncRun` gives `SyncOutcome.STOPPED` (catalog glossary) | Same rules as `PARTIAL` for the checkpoint and withdrawals. `RunLog` prints it like any other outcome. |
-| How the signal reaches the use cases | A parameter per run: `SyncAllSites.run(mode, signal)`, `ReconcileIndex.run(signal)` | Per run, not per instance, so phase 6 can pass a refresh's timebox for one run only. The existing no-signal forms may remain as delegates with `StopSignal.NEVER`. `Wiring` captures the app's `StopRequest` in the job's step lambdas. |
+| How the stop reaches the use cases | A parameter per run: `SyncAllSites.run(mode, SyncStop)` (passed on to `SyncSite` and `SyncRun`) and `ReconcileIndex.run(ReconcileStop)` | Per run, not per instance, so phase 6 can pass a refresh's timebox for one run only. The existing forms without a stop may remain as delegates with `SyncStop.NEVER` or `ReconcileStop.NEVER`. `Wiring` captures the app's `StopRequest` in the job's step lambdas. |
 | Tool calls while stopping | Nothing (no code) | They are answered from the current index until the server closes. The embedder is drained only after the server closes, so a query in progress still completes. A call arriving after the drain fails with the existing `EmbedderUnavailable` tool error (AC-APP-6). |
 
 **Settlements of the phase-1 open decisions (lifecycle.md section 10; approved by the owner 2026-12-03, also in ADR 0012).**
-The owner also ruled: keep 74 and 76 distinct; `PARENT_GONE` exits with 0; `shared.job` is the new shared package for
-`StopSignal`; Q-LC1 is not researched (below).
+The owner also ruled: keep 74 and 76 distinct; `PARENT_GONE` exits with 0; the stop contract is one port per context
+(`SyncStop`, `ReconcileStop`), not a `shared` package (revised ruling); Q-LC1 is not researched (below).
 - **Exit codes:** 0 for `INPUT_CLOSED` and `PARENT_GONE`; 74 for `INPUT_FAILED`; 76 for `READER_STOPPED`; 1 for startup failures
   (unchanged); after SIGTERM or SIGINT the JVM's own status (143 or 130, asserted by AC-APP-60). **Status 0 after SIGTERM is not
   pursued.** Getting it would need `Runtime.halt` in the hook, which skips the remaining hooks, including the `deleteOnExit`
@@ -655,7 +655,7 @@ Fixture note: the fixture builder indexes I's image without HTTP. `Adapters` car
 Test kinds: **unit** (one type, no threads beyond what the type owns); **in-process** (real SDK or real `Wiring` on piped
 streams and temporary directories, with fakes of our own ports only); **subprocess** (`@Tag("jar")`, run by `jarTest` against each
 provider jar using `ShadowJarTest`'s `ServerProcess` helper: spawn the jar and write to its stdin directly, because a bad line
-cannot be sent through `McpClient`). The edge cases of `ExitTrigger`, `SessionEnd` and `StopSignal` are tested on those types
+cannot be sent through `McpClient`). The edge cases of `ExitTrigger`, `SessionEnd` and `StopRequest` are tested on those types
 only. AC-APP-12 (stdin closed gives status 0) stays as it is, now through `INPUT_CLOSED`.
 
 **AC-APP-55: Each exit trigger leaves with its own status.** (unit, `ExitTrigger`)
@@ -700,24 +700,26 @@ Then the server process is no longer alive within 15 s, and its stderr file cont
 (This is the test that proves `onExit()` on the startup parent handle works for a non-child process, as the owner required. The exit status of a process that is not our child cannot be read, so the status 0 is covered by AC-APP-55.)
 And (unit, `ParentWatch`) given a real child process as the watched handle, when it is destroyed, `PARENT_GONE` is reported within 15 s.
 
-**AC-APP-62: Work stops at the next unit boundary, never inside a unit.** (unit, `StopSignal`)
-Given `untilStopped` over the units 1, 2 and 3, and a consumer that requests a stop while it handles unit 2,
-When the stream is consumed,
-Then units 1 and 2 are handled completely and unit 3 is never started.
-And with a stop requested before the first unit, no unit is started. With `StopSignal.NEVER`, every unit is handled.
+**AC-APP-62: A stop request, once made, is seen by both contexts and is never withdrawn.** (unit, `StopRequest` in `app`)
+Given a new `StopRequest`, seen both as a `SyncStop` and as a `ReconcileStop`,
+When nothing has been requested, both report `stopRequested()` false.
+And after `request()` on one thread, both report true on another thread, and keep reporting true. A second `request()` changes nothing.
+(The boundary itself, where a stream of units ends before the next unit, is tested where each loop lives: AC-APP-63 for the
+sync, 64 for the reconcile, 65 for the job's steps. The ports' `NEVER` constants are used by the existing sync and reconcile
+tests and need no test of their own.)
 
 **AC-APP-63: A stopped sync saves the post in flight and starts no other.** (catalog application, fakes of `BlogSource` and the repositories)
-Given an oldest-first source with two pages of three entries each, a `RECONCILE`-mode sync of the site, and a stop requested while the second entry of page 2 is being saved,
+Given an oldest-first source with two pages of three entries each, a `RECONCILE`-mode sync of the site, and a fake `SyncStop` (our port) that reports a stop once requested while the second entry of page 2 is being saved,
 When the sync runs,
 Then entry 2 of page 2 is saved and its event published, entry 3 is not touched, no further page is fetched, and the report says `STOPPED` with 2 pages fetched.
 And the checkpoint has moved through page 1 only, no post is withdrawn, and `markReconciled` did not happen.
 And given a stop requested before the sync starts, no page is fetched and the report says `STOPPED` with 0 pages.
 
 **AC-APP-64: A stopped reconcile finishes the decision in flight and leaves the rest.** (search application, `FakeEmbedder` and in-memory index)
-Given a plan that adds three posts, and a stop requested while the first post is being embedded,
+Given a plan that adds three posts, and a fake `ReconcileStop` (our port) that reports a stop once requested while the first post is being embedded,
 When the reconcile runs,
 Then the first post is saved to the index, the other two are not, the report lists only the first as `ADDED`, and the index write lock is free afterwards (an `IndexPost.apply` on another thread completes).
-And the next reconcile with `StopSignal.NEVER` adds the other two.
+And the next reconcile with `ReconcileStop.NEVER` adds the other two.
 
 **AC-APP-65: A stopped job starts no new step.** (unit, `SyncAndReconcile` with recording fake steps)
 Given the startup run (reconcile, sync, reconcile), and a stop requested during the first reconcile,
@@ -890,7 +892,9 @@ transport's threads keep the JVM alive no longer matters, see R-1.)
   another way to observe the session closing that passes AC-APP-58 and 59, and records it in ADR 0012.
 - **Distinct codes 74 and 76:** kept.
 - **`PARENT_GONE` status:** 0.
-- **Where `StopSignal` lives:** the new JDK-only shared package `shared.job`.
+- **Where the stop contract lives:** one port per context, `catalog.application.SyncStop` and `search.application.ReconcileStop`,
+  each with `stopRequested()` and `NEVER`. The app's `StopRequest` implements both. (Revised ruling: `shared.job` would break
+  `LayeringTest.search_core_does_not_see_the_published_language`, and that rule stays.)
 
 Note: Claude Code's wait between closing stdin and sending SIGTERM is unknown. It doesn't change the design, only how often the
 post in flight is saved before a SIGKILL.

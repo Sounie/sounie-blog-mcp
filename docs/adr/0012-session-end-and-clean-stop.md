@@ -9,7 +9,8 @@ decision 5 ("Exit").
 Owner rulings, 2026-12-03:
 - keep 74 and 76 as distinct exit codes;
 - `PARENT_GONE` exits with 0;
-- `shared.job` is the new shared package for `StopSignal`;
+- the stop contract is a one-method port per context (`catalog.application.SyncStop`, `search.application.ReconcileStop`), not a
+  `shared` package: `LayeringTest.search_core_does_not_see_the_published_language` stays as it is (revised ruling, 2026-12-03);
 - whether the SDK's session close reaches the session transport (Q-LC1) is not researched. AC-APP-58 proves it against the real
   SDK. If it fails, the implementer picks another mechanism and records it here.
 
@@ -61,16 +62,25 @@ Owner rulings, 2026-12-03:
    The first caller runs it. A later caller, such as the hook during a signal or `main` after the hook began, waits for it to
    finish, at most 20 s. The hook never waits for `main`, whose `System.exit` blocks once the JVM is shutting down. Exceeding a
    bound writes one stderr line, and the exit continues.
-4. **Stop between units, through `shared.job.StopSignal`.** This is a new JDK-only package in `shared`, next to `shared.storage`
-   (ADR 0007 decision 4).
-   - **API:** `StopSignal` has `stopRequested()`, `untilStopped(Stream<T>)` (a `takeWhile`) and `NEVER`.
-   - **Who consults it:** `SyncAndReconcile` (between steps), `SyncAllSites` and `SyncRun` (before each page and each entry), and
-     `ReconcileIndex` (between decisions). The use cases take it as a per-run parameter, so phase 6 can pass a refresh's timebox.
+4. **Stop between units, through one port per context** ("whoever uses it owns it", ADR 0006):
+   - **The ports:** `catalog.application.SyncStop` and `search.application.ReconcileStop`. Each has one method,
+     `stopRequested()`, and a `NEVER` constant.
+   - **Who consults them:**
+     - `SyncAllSites` uses `SyncStop` over the posts of a removed site, and passes it to `SyncSite`.
+     - `SyncSite` passes it to `SyncRun`, which checks it before each page and over each page's entries.
+     - `ReconcileIndex` uses `ReconcileStop` between decisions.
+     - `SyncAndReconcile` (`app`) checks the app's `StopRequest` between steps.
+
+     The use cases take the port as a per-run parameter, so phase 6 can pass a refresh's timebox.
+   - **Where the boundary lives:** there is no shared helper. Each loop over units ends with
+     `takeWhile(unit -> !stop.stopRequested())` at the loop itself. That boundary behaviour is part of each loop's own
+     acceptance criterion (AC-APP-63, 64, 65), so a helper would add a type without removing a test.
    - **Outcomes:** a stopped sync reports `SyncOutcome.STOPPED`, with the `PARTIAL` checkpoint and withdrawal rules.
-   - **Who requests it:** the app's `StopRequest` is the production signal. `ExecutorJobTimer.awaitStopped` uses `shutdown()` plus
-     `awaitTermination`, never `shutdownNow()`.
-   - **Why it is shared:** it is the only stop contract both contexts' application layers honour. Without it, each context would
-     need its own copy of the same one-method port.
+   - **Who requests it:** the app's `StopRequest` implements both ports (and is read directly by `SyncAndReconcile`), and is
+     tested once (AC-APP-62). `ExecutorJobTimer.awaitStopped` uses `shutdown()` plus `awaitTermination`, never `shutdownNow()`.
+   - **Why not a shared package:** `search`'s domain and application layers may not see `shared`
+     (`LayeringTest.search_core_does_not_see_the_published_language`). Two one-method interfaces are cheaper than weakening that
+     rule.
 5. **In-flight work.** A page fetch in flight is awaited within the job bound, never interrupted; it writes nothing, so after
    the bound the process exits around it. Tool calls during Stopping are answered until the server closes; no refusal logic.
 
@@ -80,8 +90,8 @@ Owner rulings, 2026-12-03:
   shorter than a Gemma2 post. Atomic writes keep the data consistent either way, and the next startup reconcile finishes the work.
 - An exit can take up to about 17 s when the job is mid-post and the model is slow. That happens only when no client is pushing
   with signals.
-- `shared` gains a second JDK-only infrastructure package (`shared.job`). ArchUnit's existing "`shared` uses JDK types only" rule
-  covers it.
+- Two one-method stop ports, one per context, with no change to the ArchUnit rules. Phase 6 implements both again for its
+  refresh timebox.
 - `app.mcp` depends on one more SDK interface (`McpServerTransportProvider` and the session transport) through a decorator, so an
   SDK upgrade must re-run AC-APP-58.
 - New subprocess tests (AC-APP-59 to 61) run under `jarTest`; AC-APP-61 must pass on macOS as well as Linux CI.

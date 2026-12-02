@@ -203,8 +203,10 @@ The job is **never interrupted**: an interrupt can abort a file write half-way, 
 avoids. A page fetch in flight is awaited within the same bound; it writes nothing, so if the bound passes
 the process exits around it (phase 3 bounds the fetch itself).
 
-Phase 1 builds this stop-between-units mechanism once, as `shared.job.StopSignal` (app.md 3.10, ADR 0012):
-the job's steps, `SyncAllSites`, `SyncRun` and `ReconcileIndex` consult it at each unit boundary. A stopped
+Phase 1 builds this stop-between-units mechanism once (app.md 3.10, ADR 0012). It is one port per context,
+`catalog.application.SyncStop` and `search.application.ReconcileStop`, both implemented by the app's
+`StopRequest`. The job's steps, `SyncAllSites`, `SyncRun` and `ReconcileIndex` consult it at each unit
+boundary. A stopped
 sync reports `STOPPED`. Phase 6's refresh timebox reuses it.
 
 > **Current behaviour (until phase 1):** the job is interrupted (`shutdownNow`), not stopped at a
@@ -330,7 +332,8 @@ until SIGKILL. `SIGNALLED.leave` calls nothing for the same reason.
 | Should a fatal `Error` (e.g. `OutOfMemoryError`) end the process? | Owner, phase 2 | Research if needed. If yes: through the shutdown sequence, non-zero status. |
 
 Settled in phase 1 (approved by the owner 2026-12-03; app.md 3.10, ADR 0012). The owner kept 74 and 76 distinct, ruled that
-`PARENT_GONE` exits with 0, and placed `StopSignal` in the new shared package `shared.job`. Session-close detection is proved
+`PARENT_GONE` exits with 0, and chose one stop port per context (`SyncStop`, `ReconcileStop`) over a `shared` package, keeping
+the ArchUnit rule that search's core may not see `shared`. Session-close detection is proved
 by AC-APP-58 rather than researched. Note: Claude Code's wait between closing stdin and SIGTERM is unknown.
 
 | Decision | Settled as | Reason |
