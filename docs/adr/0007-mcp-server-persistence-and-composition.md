@@ -6,6 +6,7 @@ Date: 2026-10-03
 - **Decisions 3 and 4 (persistence, slice 3a): Accepted (2026-10-03, by the owner).**
 - **Decisions 1, 2 and 5 to 8 (slice 3b): Proposed.** Trimmed to essentials for a single-user tool; deferred items are listed in
   `docs/domain/app.md` section 7. They await the owner's 3b checkpoint (section 9 there).
+- **Decision 5's exit rule:** amended by ADR 0012 (session end and clean stop).
 - **Provider artifact/classpath composition and provider-keyed search index layout:** proposed by ADR
   0009 and awaiting owner approval; these proposals do not change the previously accepted atomic-file
   and repository ownership decisions.
@@ -110,6 +111,11 @@ and **3b (server, wiring, scheduler, jar)**.
    - **Exit:** `Main` waits for end of input, detected by `EndOfInputWatch` (our wrapper around the stdin given to the transport),
      then calls `closeGracefully()` and exits with status 0. It does not rely on the transport's threads to keep the JVM alive
      (UNVERIFIED). No drain or shutdown sequence is needed: every write is atomic and nothing is buffered (decision 3).
+     **Amended:** the shutdown drain (app.md 3.4, 2026-10-14) and **ADR 0012** (accepted 2026-12-03) replace this. The EOF-only
+     assumption proved wrong in production: the SDK's reader also stops on a bad line or a read error, without end of file, and
+     the process stayed alive and deaf. ADR 0012 ends the session on any of end of input, a read error, the session closing, a
+     signal, or the parent dying, with an exit status per trigger, and stops the job between units of work. The UNVERIFIED
+     question of what keeps the JVM alive no longer matters, because `main` ends the process explicitly.
 6. **Scheduling and the sync interval:**
    - **The job:** `SyncAndReconcile` runs `SyncAllSites.run(mode)` and then `ReconcileIndex.run()` on one thread, through our
      `JobTimer` port (`ExecutorJobTimer`, a single-thread scheduled executor), now and then with a **fixed delay**. Runs therefore never
