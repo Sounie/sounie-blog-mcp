@@ -2,7 +2,7 @@
 
 How the running process starts, serves, runs its background job, and stops. This is the reference for
 how the system *behaves*; the acceptance criteria stay in [`docs/domain/app.md`](../domain/app.md)
-(3.4 and 3.10; AC-APP-10, 12, 48, 50 and 55 to 68; ADR 0012), and the plan that changes it is
+(3.4, 3.10 and 3.11; AC-APP-10, 12, 48, 50 and 55 to 73; ADRs 0012 and 0013), and the plan that changes it is
 [`docs/plans/server-robustness.md`](../plans/server-robustness.md).
 
 **How to read this document.** The main text describes the **target** lifecycle, once phases 1, 2, 3 and
@@ -26,8 +26,9 @@ and [`search.md`](../domain/search.md).
 - One background thread runs the **sync-and-reconcile job**: at startup, then with a fixed delay of the
   **sync interval**, and (target) when a search requests a **refresh**.
 - The session ends when the client can no longer be served: stdin closes, the stdin reader stops for any
-  other reason, a signal arrives, or the parent process dies. The server then stops **between units of
-  work**, closes, drains the embedder and exits, following the MCP stdio lifecycle.
+  other reason, a signal arrives, the parent process dies, or (phase 2) a **fatal error** leaves the JVM
+  unreliable. The server then stops **between units of work**, closes, drains the embedder and exits,
+  following the MCP stdio lifecycle.
 
 **Protocol basis.** MCP specification 2026-07-28, stdio transport
 (<https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio>), as reported by the
@@ -49,7 +50,7 @@ stateDiagram-v2
     [*] --> Starting: client launches the jar
     Starting --> Exited: bad configuration, data directory or provider, status 1
     Starting --> Serving: server started, job scheduled
-    Serving --> Stopping: stdin EOF, reader stopped, read error, SIGTERM or SIGINT, parent died
+    Serving --> Stopping: stdin EOF, reader stopped, read error, SIGTERM or SIGINT, parent died, fatal error
     Stopping --> Exited: job stopped, server closed, embedder drained
     Serving --> Exited: SIGKILL, no shutdown sequence
     Stopping --> Exited: SIGKILL
@@ -73,6 +74,7 @@ restart me". Each `ExitTrigger` owns its status (app.md 3.10).
 | The parent process died | `PARENT_GONE` | 0 | The client has gone; there is no one left to restart it. |
 | A read from stdin failed | `INPUT_FAILED` | 74 (`EX_IOERR`) | An unexpected exit, so the client's restart clause applies. |
 | The SDK's session closed without end of file or a read error (bad or oversized line, any other close) | `READER_STOPPED` | 76 (`EX_PROTOCOL`) | Same. |
+| A fatal error (a `VirtualMachineError`, e.g. `OutOfMemoryError`) in a job step or a tool call (phase 2, section 8) | `FATAL_ERROR` | 70 (`EX_SOFTWARE`) | Same: a fresh JVM can serve again. |
 | SIGTERM or SIGINT | `SIGNALLED` | the JVM's: 143 or 130 | The client asked for it and restarts nothing. Status 0 is not pursued: it would need `Runtime.halt` (skipping the other hooks, including the Gemma2 model directory's `deleteOnExit`) or the unsupported `sun.misc.Signal`. |
 | SIGKILL | none | set by the OS | No hook runs. |
 
@@ -99,11 +101,12 @@ All on `main`, in order. Step 1 runs in `Main.main`, the rest in `Main.serveUnti
 4. **Create the data directory.** On failure: one message, status 1.
 5. **Discover the provider.** `EmbeddingProviderDiscovery`: exactly one on the classpath, or startup
    fails with status 1 (an uncaught exception, so stderr shows a stack trace).
-6. **Assemble the wiring.** `Main` creates the `SessionEnd` and the `StopRequest`. `Wiring.assemble`
-   opens the file repositories, which sweep `*.tmp` files and **quarantine** unreadable files as
-   `*.corrupt` (giving `StorageHealth`). It opens the vector index for the provider's profile, and builds
-   the use cases, the event bus with `CatalogEventListener`, and the job, whose steps consult the
-   `StopRequest`.
+6. **Assemble the wiring.** `Main` creates the `SessionEnd`, the `StopRequest` and (phase 2) the
+   **error escalation** over the session end (`ErrorSeverity.escalationTo(session)`, section 8).
+   `Wiring.assemble` opens the file repositories, which sweep `*.tmp` files and **quarantine** unreadable
+   files as `*.corrupt` (giving `StorageHealth`). It opens the vector index for the provider's profile, and
+   builds the use cases, the event bus with `CatalogEventListener`, and the job, whose steps consult the
+   `StopRequest` and hand any `Error` they contain to the escalation. The tools get the same escalation.
 7. **Register the shutdown hook.** `ShutdownSequence` is built over the stop request, the timer, the
    server's `close` (a no-op until step 8 has started the server) and `ShutdownDrain`; `ShutdownHook` runs
    it on SIGTERM or SIGINT. It is registered **before** the server starts, so a client that signals as
@@ -135,7 +138,8 @@ One `SyncAndReconcile` on the single `sync-and-reconcile` thread. Each run's ste
 | **Scheduled run** | sync `INCREMENTAL` (upgraded per site to `RECONCILE` when due), reconcile | Every sync interval (`syncEveryHours`, default 24), as a **fixed delay** from the end of the previous run. |
 | **Refresh** (target, phase 6) | incremental sync and index, **timeboxed** (whether it bypasses the per-site `RECONCILE` upgrade in `SyncAllSites.modeFor` is open; section 10) | When a search requests one (below). |
 
-Each step is isolated: a failed step is logged on stderr and the next step, and later runs, still happen
+Each step is isolated: a failed step (a `RuntimeException` or an `Error`) is logged on stderr and the
+next step, and later runs, still happen. The one exception is a fatal error, which ends the session
 (section 8). Indexing happens inside the sync, on the same thread: the catalog saves a post, publishes
 its integration event on the synchronous `InProcessEventBus`, and `CatalogEventListener` applies the
 index change through `IndexPost` before the sync moves on.
@@ -232,6 +236,7 @@ runs the sequence, even if the JVM halts before `main` wakes.
 | The SDK's session closes for any other reason (`READER_STOPPED`): a bad line (blank, non-JSON, `{"hello":1}`, a batch `[]`), a line over 16 MB, or any other close | `BlogMcpServer` observes the session transport closing through `SessionCloseWatch`, a decorator of the SDK's transport provider that wraps each session transport (the SDK exposes no close callback; proved against the real SDK by AC-APP-58; app.md 3.10). On end of file or a read error, the watched stdin reports first, so the more precise trigger wins. | 76 |
 | SIGTERM or SIGINT (`SIGNALLED`) | The JVM shutdown hook | the JVM's (143 or 130) |
 | The parent process dies, with stdin still open (`PARENT_GONE`) | The parent watch | 0 |
+| A fatal error (a `VirtualMachineError`) in a job step or a tool call (`FATAL_ERROR`, phase 2) | The error escalation (`ErrorSeverity`), fed by `SyncAndReconcile`'s step isolation and by `ToolFailures` (section 8) | 70 |
 
 Ending the session on a dead reader is the spec's **server-initiated shutdown** ("The server MAY initiate
 shutdown by closing its output stream to the client and exiting."); the non-zero status lets the client's restart clause apply.
@@ -282,14 +287,40 @@ until SIGKILL. `SIGNALLED.leave` calls nothing for the same reason.
 
 ## 8. Error containment
 
+Errors are contained in exactly two places, the two that run work on our behalf: the job's step isolation
+(`SyncAndReconcile`) and the tool path (`ToolFailures`). Both catch `RuntimeException` and `Error`, and
+hand whatever they catch to the **error escalation** before logging it. The escalation asks
+`ErrorSeverity` whether it is fatal; only a fatal error has any effect there (app.md 3.11, ADR 0013).
+
+**Fatal-error policy (settled in phase 2, ADR 0013).** The JDK's own classification decides:
+- **Fatal: any `VirtualMachineError`** (`OutOfMemoryError`, `StackOverflowError`, `InternalError`,
+  `UnknownError`). Its Javadoc says the JVM "is broken or has run out of resources necessary for it to
+  continue operating". After one, locks and half-updated state elsewhere in the JVM can't be trusted, so the
+  escalation reports `FATAL_ERROR`. The session ends through the normal shutdown sequence (section 7): the
+  post in flight is saved if the JVM still can, and the process exits with status 70 so the client's restart
+  clause gives a fresh JVM.
+- **Contained: every other `Error`** (`LinkageError` and its subclasses such as `NoClassDefFoundError`,
+  `UnsatisfiedLinkError` and `ExceptionInInitializerError`; `AssertionError`), and every
+  `RuntimeException`. These come from one code path, not from the JVM itself, and they recur
+  deterministically, so a restart wouldn't fix them; it would only stop the tools that still work. They
+  are logged; the next step, run or call tries again or reports it.
+- **Only the thrown type counts**, not its causes. A `RuntimeException` wrapping an `OutOfMemoryError` is
+  contained.
+
 | Where | Target |
 |---|---|
 | A job step (sync or reconcile) throws a `RuntimeException` | Logged as one stderr line; the next step and later runs still happen. One site's failure is its own `SyncReport`; one post's indexing failure is logged and repaired by the next reconcile. |
-| A job step throws an `Error` (e.g. `OutOfMemoryError`, `LinkageError`) | Logged, and later runs still happen (phase 2), unless the fatal-`Error` policy says otherwise. |
+| A job step throws a contained `Error` (e.g. `NoClassDefFoundError`) | Logged as one stderr line naming the step and the error, exactly like a `RuntimeException`. The rest of that step is skipped (an `Error` passes through the per-site and per-post isolation, which catch only `RuntimeException`); the next step and later runs still happen. |
+| A job step throws a fatal error (e.g. `OutOfMemoryError`) | Escalated, then logged the same way: the session ends with `FATAL_ERROR` and the shutdown sequence runs. The next step may still start before `main` requests the stop; it then stops at its first unit boundary (section 6). |
 | A tool handler throws a `RuntimeException` | `ToolFailures` turns it into a tool error (`isError = true`); the next call is answered (AC-APP-6). |
-| A tool handler throws an `Error` | Still answered with a tool error, so the client never waits for a reply that will not come (phase 2). |
-| A model call fails, including a `LinkageError` while loading the native model | `ModelGate` turns it into `EmbedderUnavailable` naming the model. |
-| **Fatal `Error` policy** | **Open decision** (phase 2): whether an `Error` such as `OutOfMemoryError` should instead end the process through the shutdown sequence with a non-zero status, so the client restarts it. Phase 1's exit path makes that safe. |
+| A tool handler throws a contained `Error` | The generic tool error, with the stack trace on stderr, as for an unexpected `RuntimeException`; the next call is answered. |
+| A tool handler throws a fatal error | The error is escalated, logged with its stack trace, and the same generic tool error is returned to the SDK as the reply. The shutdown sequence closes the server **gracefully** (`closeGracefully()`, section 7.2), and AC-APP-73 proves the reply is still written before the stream closes. The client sees a tool error, then the server exiting with status 70. |
+| A model call fails, including a `LinkageError` while loading the native model | `ModelGate` turns it into `EmbedderUnavailable` naming the model (unchanged). A fatal error inside a model call is not converted; it reaches the job or the tool path above. |
+| An `Error` on any other thread (the SDK's reader or writer, an `onnx-embedding-N` worker) | Out of scope: the JDK's default handling. A reader thread that dies still closes the session (`READER_STOPPED`). |
+
+Both paths **escalate before they log**, so a second `OutOfMemoryError` while writing the log line can't
+prevent the exit. Residual risk: if that second error escapes the job's catch, the scheduled task is
+cancelled as before phase 2, but the session end is already recorded and the process still exits.
 
 > **Current behaviour (until phase 2):** `SyncAndReconcile.isolated` catches only `RuntimeException`. An
 > `Error` escapes into `scheduleWithFixedDelay`, which silently cancels every later run: no more syncs
@@ -308,8 +339,10 @@ until SIGKILL. `SIGNALLED.leave` calls nothing for the same reason.
 | The parent process vanished, stdin still open | The parent watch triggers the shutdown sequence; status 0. | As target. | 1 |
 | The job does not reach a unit boundary within 10 s (e.g. a long model call or a stalled fetch) | One stderr line, then the shutdown continues; nothing half-written. | As target. | 1 |
 | A model call outlasts the 5 s drain | `TIMED_OUT` logged, exit continues; a residual native-crash risk remains. | Same. | none |
-| An `Error` in a job step | Logged; later runs continue (or the fatal-`Error` policy applies). | Escapes; the schedule is silently cancelled. | 2 |
-| An `Error` in a tool handler | Tool-error reply (or the fatal-`Error` policy applies). | Escapes to the SDK; the client may wait for a reply. | 2 |
+| A contained `Error` (e.g. `LinkageError`) in a job step | Logged; the next step and later runs still happen. | Escapes; the schedule is silently cancelled. | 2 |
+| A fatal error (`VirtualMachineError`) in a job step | Logged; `FATAL_ERROR`, shutdown sequence, status 70; the client restarts the server. | Escapes; the schedule is silently cancelled. | 2 |
+| A contained `Error` in a tool handler | Generic tool-error reply; the next call is answered. | Escapes to the SDK; the client may wait for a reply. | 2 |
+| A fatal error in a tool handler | Generic tool-error reply, then `FATAL_ERROR`, shutdown sequence, status 70. | Escapes to the SDK; the client may wait for a reply. | 2 |
 | An HTTP stall while syncing (slow or trickling body) | A per-attempt timeout covers the whole response, body included; caps on response size and page count. | `JsonHttp`'s 30 s request timeout stops once headers arrive; a trickling body can hold the only job thread indefinitely, delaying every later run. | 3 |
 | A transient source failure (timeout, connection reset, 5xx) | Bounded retry with backoff; exhausted retries are `SourceUnavailable`, so the run is `PARTIAL` and nothing is withdrawn. | One attempt; `SourceUnavailable` gives `FAILED` or `PARTIAL`. | 3 |
 | A search waits behind indexing | Waits for at most one model call. | Up to a whole post with in-process `gemma2` (non-fair lock). | 6 |
@@ -326,7 +359,6 @@ until SIGKILL. `SIGNALLED.leave` calls nothing for the same reason.
 | Does a refresh bypass the `RECONCILE` upgrade? | Owner, phase 6 | `SyncAllSites.modeFor` upgrades `INCREMENTAL` to `RECONCILE` when a site's reconcile is due. Proposed: yes. Refreshes are incremental only, and reconcile stays on the scheduled run. |
 | Does `get_post` trigger a refresh? | Owner, phase 6 | Proposed: no. |
 | Does query priority need finer `onnx` model calls? | Owner, phase 6 | `OnnxEmbedder` makes one gate call per post's `embedAll`; `gemma2-server` uses its own `MODEL_LOCK`, not `ModelGate`. |
-| Should a fatal `Error` (e.g. `OutOfMemoryError`) end the process? | Owner, phase 2 | Research if needed. If yes: through the shutdown sequence, non-zero status. |
 
 Settled in phase 1 (approved by the owner 2026-12-03; app.md 3.10, ADR 0012). The owner kept 74 and 76 distinct, ruled that
 `PARENT_GONE` exits with 0, and chose one stop port per context (`SyncStop`, `ReconcileStop`) over a `shared` package, keeping
@@ -340,3 +372,10 @@ by AC-APP-58 rather than researched. Note: Claude Code's wait between closing st
 | Tool calls during **Stopping** | Answered from the current index until the server closes; no refusal logic. They trigger no refresh. | No code needed. The embedder drains only after the server closes. |
 | A page fetch in flight at a stop | Awaited within the job bound, never interrupted; past the bound the process exits around it. | It writes nothing. Interrupting the job thread could abort a file write half-way. |
 | Parent watch on macOS | `onExit()` on the parent handle captured once at startup, verified by a test that kills a real parent (AC-APP-61, macOS and Linux). No fallback unless the test fails. No parent at startup: one stderr line, no watch. | Documented JDK API only (owner, 2026-12-03). |
+
+Settled in phase 2 (approved by the owner 2026-12-03; app.md 3.11, ADR 0013). The owner ruled that `StackOverflowError` is
+fatal (Q-EC1) and that `FATAL_ERROR` exits with 70 (Q-EC2).
+
+| Decision | Settled as | Reason |
+|---|---|---|
+| Should a fatal `Error` end the process? | Yes for a `VirtualMachineError` (`FATAL_ERROR`, shutdown sequence, status 70 `EX_SOFTWARE`); no for every other `Error`, which is logged and contained like a `RuntimeException`. Only the thrown type counts. The tool reply is still produced. | The JDK documents `VirtualMachineError` as "the JVM is broken or out of resources", so continuing risks a deaf or corrupt process, and phase 1's exit path plus the spec's restart clause give a fresh JVM cheaply. Other errors are deterministic in one code path: a restart would not fix them, and exiting would also take away the tools that still work. |

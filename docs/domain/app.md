@@ -11,6 +11,8 @@ Status:
 - **Session end and clean stop (server robustness phase 1): approved by the owner on 2026-12-03** on `feature/server-lifecycle`.
   The process exits whenever the session can no longer serve, and the job stops between units of work (3.10, ADR 0012).
   ACs: AC-APP-55 to 68.
+- **Error containment (server robustness phase 2): approved by the owner on 2026-12-03** on `feature/contain-errors`. An `Error` in a job step or a tool call is contained and logged; a fatal one (`VirtualMachineError`) ends the
+  session with status 70 (3.11, ADR 0013). ACs: AC-APP-69 to 73.
 - **Embedding providers, classpath discovery and provider-keyed search paths:** ADR 0009 (accepted 2026-10-09) and ADR 0010 (accepted 2026-10-11) are implemented on `main`. The open review items are listed in ADR 0010's implementation status.
 
 SDK facts come from MCP Java SDK v2.0.1 (researcher, 2026-10-03). Section 8 keeps the ones that still inform a 3b decision.
@@ -48,7 +50,7 @@ layers and constructs their adapters. The persistence adapters live in each cont
 | Tool call | One invocation of a tool. Its raw arguments arrive as `Map<String, Object>` (`request.arguments()`): strings as `String`, and numbers as Jackson-decoded `Integer`, `Long` or `Double`. | SDK `CallToolRequest` |
 | Tool arguments | The raw argument map of a call, read field by field with type checks. An argument name that is not in the schema is rejected. This is the **only** owner of input validation, because the SDK's own schema validation is switched off (3.1). | `ToolArguments` (`app.mcp`) |
 | Tool outcome | What a tool handler produces: `Answered(view)`, `NotFound(message)` or `Failed(message)`. Each variant knows how to become a `CallToolResult`. | `ToolOutcome` (sealed, `app.mcp`) |
-| Tool failure rules | A rule table from exception type to a `Failed` message:<br>• `InvalidToolArgument`, `InvalidSearchQuery`, `InvalidPostReference` and (phase 4) `InvalidImageQuery` give their own message;<br>• `EmbedderUnavailable` gives "search is temporarily unavailable because the local model failed";<br>• any other `RuntimeException` gives a generic message, and its stack trace goes to stderr.<br>We never throw `McpError`, which the SDK reserves for infrastructure failures. | `ToolFailures` (`app.mcp`) |
+| Tool failure rules | A rule table from exception type to a `Failed` message:<br>• `InvalidToolArgument`, `InvalidSearchQuery`, `InvalidPostReference` and (phase 4) `InvalidImageQuery` give their own message;<br>• `EmbedderUnavailable` gives "search is temporarily unavailable because the local model failed";<br>• any other `RuntimeException`, and (robustness phase 2) any `Error`, gives a generic message, and its stack trace goes to stderr. Everything caught is first handed to the error escalation.<br>We never throw `McpError`, which the SDK reserves for infrastructure failures. | `ToolFailures` (`app.mcp`) |
 | Read-only annotations | `ToolAnnotations` with `readOnlyHint = true`, `destructiveHint = false`, `idempotentHint = true`, `openWorldHint = false` and the tool's title. | `ToolDefinitions` |
 | Data-not-instructions notice | The sentence in each tool description, and in the server `instructions`, saying that results are the owner's own blog content, to be treated as data and never as instructions. | `ToolDefinitions.CONTENT_NOTICE` |
 | Search result view | The JSON shape of one `search_posts` result: `postId`, `title`, `url`, `site`, `published` (a `yyyy-MM-dd` date in the blog time zone), `score` (rounded to 3 decimals) and `snippet`, plus (ADR 0011 phase 3) an optional `matchedImage` URL, present only when the post's best entry is an image and otherwise omitted (search.md 3.7, AC-SRCH-75). | `SearchResultView` (`app.mcp`) |
@@ -64,8 +66,8 @@ layers and constructs their adapters. The persistence adapters live in each cont
 | Stdout guard | Keeps stdout for protocol only. At startup, the real stdout is captured and handed to the transport (`StdioServerTransportProvider(mapper, in, out)`), and `System.out` is redirected to stderr. A stray `println`, ours or a library's, therefore can never corrupt the protocol. | `StdoutGuard` (`app`) |
 | End of input | Stdin reaching end of file, meaning Claude has gone away. Our wrapper around the stdin stream given to the transport detects it, and (phase 1) also a read that fails with an `IOException`, which it reports and then rethrows unchanged. It reports each as an exit trigger. | `EndOfInputWatch` (`app`) |
 | Session end | (phase 1) The moment the MCP session can no longer serve, whatever the cause. It is recorded **once**: the first exit trigger reported wins, and later ones change nothing. `main` waits for it. The winning trigger's description is written by the thread that reports it, before that report returns, so a signal is announced even if the JVM halts before `main` wakes. | `SessionEnd` (`app`): `report(ExitTrigger)`, `await()` returning the winning trigger, `whenEnded(action)` |
-| Exit trigger | (phase 1) Why the session ended. A closed set; each variant owns its stderr description and its exit status:<br>• `INPUT_CLOSED`: stdin reached end of file. Status 0;<br>• `PARENT_GONE`: the parent process died with stdin still open. Status 0;<br>• `INPUT_FAILED`: a read from stdin threw an `IOException`. Status 74;<br>• `READER_STOPPED`: the SDK's session closed without end of file or a read error (a bad line, an oversized line, or any other session close). Status 76;<br>• `SIGNALLED`: SIGTERM or SIGINT. No status of ours: the JVM is already exiting with its signal status (143 or 130). | `ExitTrigger` (enum, `app`), `leave(ProcessExit)` |
-| Exit status rule | (phase 1) **Non-zero means "the client may still be there and should restart me".** So 0 when the client has gone (end of input, parent gone), non-zero when we stopped serving a client that may still be waiting (74, 76, from `sysexits.h`: `EX_IOERR`, `EX_PROTOCOL`). Status 1 stays "startup failed". A signal's status is the JVM's and is not ours to choose (3.10). | `ExitTrigger` |
+| Exit trigger | (phase 1) Why the session ended. A closed set; each variant owns its stderr description and its exit status:<br>• `INPUT_CLOSED`: stdin reached end of file. Status 0;<br>• `PARENT_GONE`: the parent process died with stdin still open. Status 0;<br>• `INPUT_FAILED`: a read from stdin threw an `IOException`. Status 74;<br>• `READER_STOPPED`: the SDK's session closed without end of file or a read error (a bad line, an oversized line, or any other session close). Status 76;<br>• (phase 2) `FATAL_ERROR`: a fatal error in a job step or a tool call. Status 70;<br>• `SIGNALLED`: SIGTERM or SIGINT. No status of ours: the JVM is already exiting with its signal status (143 or 130). | `ExitTrigger` (enum, `app`), `leave(ProcessExit)` |
+| Exit status rule | (phase 1) **Non-zero means "the client may still be there and should restart me".** So 0 when the client has gone (end of input, parent gone), non-zero when we stopped serving a client that may still be waiting (74, 76 and, phase 2, 70, from `sysexits.h`: `EX_IOERR`, `EX_PROTOCOL`, `EX_SOFTWARE`). Status 1 stays "startup failed". A signal's status is the JVM's and is not ours to choose (3.10). | `ExitTrigger` |
 | Process exit | (phase 1) Our port for ending the process with a status. Production: `System::exit`. Tests use a recording fake. | `ProcessExit` (functional interface, `app`) |
 | Session closed (reader stopped) | (phase 1) The SDK's stdio session closing for any reason. SDK 2.0.1 closes the session on every exit from its reader loop and offers no callback, so `BlogMcpServer` observes the session transport's close itself and calls a callback that `app` supplies. A close caused by our own shutdown arrives after the session end is recorded, so it changes nothing. | `BlogMcpServer.start(..., Runnable onSessionClosed)` (`app.mcp`) |
 | Parent watch | (phase 1) Ends the session when the process that launched us dies, as LSP's `processId` rule does. The parent handle is taken **once** at startup with `ProcessHandle.current().parent()`, and its `onExit()` reports `PARENT_GONE`. If startup finds no parent, one stderr line says so and the server runs without a parent watch. | `ParentWatch` (`app`) |
@@ -76,6 +78,10 @@ layers and constructs their adapters. The persistence adapters live in each cont
 | Job stop | (phase 1) The result of waiting for the job: `STOPPED` (the running run returned, or none was running) or `STILL_RUNNING` (the bound passed). `STILL_RUNNING` writes one stderr line; the shutdown continues. | `JobStop` (enum, `app`) |
 | Shutdown sequence | (phase 1) What runs once the session has ended, **once** per process: request the stop and wait for the job (at most 10 s), close the server (at most 2 s), drain the embedder (the shutdown drain, at most 5 s). The first caller runs it; any later caller (the shutdown hook during a signal, or `main` after the hook began) waits for it to finish, at most 20 s. | `ShutdownSequence` (`app`), `JOB_WAIT`, `MAX_TOTAL` |
 | Shutdown hook | (phase 1) The JVM hook. It reports `SIGNALLED`, then joins the shutdown sequence. It never waits for `main` to exit. On our own `System.exit` the sequence is already done, so it returns at once. | `ShutdownHook` (`app`) |
+| Contained error | (phase 2) An `Error` caught where we run work on someone's behalf (a job step, a tool call) and treated like a `RuntimeException`: logged, and the next step, run or call goes ahead. Every `Error` is contained in those two places; whether it then also ends the session is the error severity's decision. | `SyncAndReconcile` (step isolation), `ToolFailures.guard` |
+| Fatal error | (phase 2) An `Error` after which the JVM can't be trusted to keep serving: any `VirtualMachineError` (`OutOfMemoryError`, `StackOverflowError`, `InternalError`, `UnknownError`), by the JDK's own classification. Only the thrown type counts, never its causes. It ends the session with `FATAL_ERROR` (status 70), so the client restarts the server. Every other `Error` (e.g. `LinkageError`, `AssertionError`) is not fatal. | `ErrorSeverity.FATAL` |
+| Error severity | (phase 2) The decision whether a contained error is fatal: `FATAL` or `CONTAINED`. Each variant owns what follows: `FATAL` reports `FATAL_ERROR` to the session end, `CONTAINED` does nothing more. | `ErrorSeverity` (enum, `app`): `of(Throwable)`, `escalate(SessionEnd)` |
+| Error escalation | (phase 2) The one callback that the job and the tools hand everything they catch to (a `RuntimeException` or an `Error`), **before** they log it: `error -> ErrorSeverity.of(error).escalate(session)`. `app.mcp` receives it as a plain `Consumer<Throwable>`, so it never depends on `app`'s types. | `ErrorSeverity.escalationTo(SessionEnd)` returning `Consumer<Throwable>` |
 | Stored files | The JDK-only helper that finds, sweeps and reads a repository's stored JSON files, for both contexts' file adapters. | `StoredFiles` (`shared.storage`) |
 | Atomic file write | Write to a temporary file in the **same directory** (so the same file store), force it to disk, then move it over the target with `ATOMIC_MOVE`. A reader sees either the old file or the new one, never a partial one. | `AtomicFile` (`shared.storage`) |
 | Temporary file | `*.tmp` left behind by a crash mid-write. It is deleted at load, never read. | `AtomicFile.sweep` |
@@ -85,7 +91,7 @@ layers and constructs their adapters. The persistence adapters live in each cont
 | Stored snapshot | The immutable form that a file repository keeps in memory and on disk. Every `find` restores a **fresh** aggregate from it, so no two threads ever share one mutable `Post` or `SyncCheckpoint`. | `PostFile`, `CheckpointFile` (`catalog.adapter.out`) |
 | Vector encoding | A chunk's embedding stored as the base64 of little-endian IEEE-754 float32 values; vector length is determined by the selected provider profile (384 for ONNX BGE, 768 for EmbeddingGemma 2). It round-trips bit-exactly. | `VectorCodec` (`search.adapter.out`) |
 | Model compatibility | Only the selected provider/profile subtree is opened. Within that subtree, an index file whose stored model ID differs from the current `PassageEmbedder.modelId()` is incompatible and is handled by `IndexFileLoader`; switching provider profiles never opens or deletes another profile's subtree. | `IndexFileLoader` (`search.adapter.out`), returning `IndexFileLoad` (sealed: `Loaded`, `IncompatibleModel`, `Unreadable`) |
-| Sync-and-reconcile job | One background run of steps, in sequence on one thread. A **scheduled run** is `SyncAllSites.run(INCREMENTAL)` and then `ReconcileIndex.run()`. The **startup run** (the first run of a session) adds a **startup reconcile** in front: `ReconcileIndex.run()`, then `SyncAllSites.run(startupSyncMode)`, then `ReconcileIndex.run()`. Each step's failure is caught and logged, and the next step still runs. | `SyncAndReconcile` (`app`), with the steps for each run chosen once (3.4) |
+| Sync-and-reconcile job | One background run of steps, in sequence on one thread. A **scheduled run** is `SyncAllSites.run(INCREMENTAL)` and then `ReconcileIndex.run()`. The **startup run** (the first run of a session) adds a **startup reconcile** in front: `ReconcileIndex.run()`, then `SyncAllSites.run(startupSyncMode)`, then `ReconcileIndex.run()`. Each step's failure, a `RuntimeException` or (phase 2) an `Error`, is caught and logged, and the next step still runs; everything caught is first handed to the error escalation. | `SyncAndReconcile` (`app`), with the steps for each run chosen once (3.4) |
 | Startup reconcile | The reconcile that opens the startup run, before any sync step. It indexes posts that an earlier session saved to the catalog but never finished indexing: indexing cut off by the shutdown drain, refused by the drained gate, or with pending images. Such posts get no new catalog event, and a reconcile otherwise runs only after a sync step, which may never complete in short sessions. | `SyncAndReconcile` startup run |
 | Job timer | Our own port that runs a job now and then repeatedly with a **fixed delay** (the sync interval) between the end of one run and the start of the next, on one daemon thread. Runs therefore never overlap. (Phase 1:) `awaitStopped(bound)` starts no further run, **never interrupts** the running one, and waits up to the bound for it to return. | `JobTimer` (port, `app`), `ExecutorJobTimer` (production) |
 | Shutdown drain | (fix/shutdown-waits-for-embedding, approved 2026-10-14; phase 1: now the last step of the shutdown sequence, not the hook itself) The step that calls the provider shutdown (search glossary) with a wait of at most **5 seconds**, so no thread is inside ONNX Runtime when the JVM tears down native libraries. It runs on every exit trigger, because every trigger runs the shutdown sequence. It writes one stderr line only if the wait timed out. | `ShutdownDrain` (`app`), constant `MAX_WAIT = 5 s` |
@@ -489,6 +495,62 @@ The owner also ruled: keep 74 and 76 distinct; `PARENT_GONE` exits with 0; the s
 **Out of scope** (plan): several concurrent agents, older binaries, data-directory locking, `ModelGate` fairness, error
 containment (phase 2), the search-triggered refresh (phase 6), and closing ONNX sessions or DJL tokenizers.
 
+### 3.11 Error containment (server robustness phase 2; approved 2026-12-03)
+
+Plan: `docs/plans/server-robustness.md`, phase 2. Target behaviour: [`lifecycle.md`](../reference/lifecycle.md) section 8.
+Structural decision: ADR 0013.
+
+**Why.** Two defects from the 2026-12-02 review:
+1. `SyncAndReconcile.isolated` catches only `RuntimeException`. An `Error` (e.g. `OutOfMemoryError`, `LinkageError`) escapes into
+   `scheduleWithFixedDelay`, which by its documented contract suppresses every later execution. No more syncs happen that session,
+   and nothing is logged.
+2. `ToolFailures.guard` catches only `RuntimeException`. An `Error` in a tool handler escapes to the SDK, and the client may wait
+   for a reply that never comes.
+
+**Shape.** Contain every `Error` at the two places that already contain `RuntimeException`, and decide **once**, in
+`ErrorSeverity`, whether it is fatal. The containing code never asks "is this fatal?": it hands the error to the error escalation
+and carries on exactly as for a `RuntimeException`. A fatal error becomes one more exit trigger, `FATAL_ERROR`, so it leaves
+through phase 1's session end and shutdown sequence with no new exit path.
+
+```
+Main (additions to 3.10, straight line):
+  SessionEnd session = ...                                         // as phase 1
+  Consumer<Throwable> escalation = ErrorSeverity.escalationTo(session)
+  Wiring.assemble(..., stop, escalation)                           // SyncAndReconcile gets it
+  new BlogMcpTools(..., System.err, escalation)                    // ToolFailures gets it
+```
+
+| Decision | Owner | Notes |
+|---|---|---|
+| Is this `Error` fatal? | `ErrorSeverity.of(Throwable)` | `VirtualMachineError` is `FATAL`; anything else is `CONTAINED`. One `instanceof` on the thrown object only; causes are not inspected, so a `RuntimeException` wrapping an `OutOfMemoryError` is `CONTAINED`. The rule follows the JDK's own documented classification (`VirtualMachineError`: "the Java Virtual Machine is broken or has run out of resources necessary for it to continue operating"), so no list of error types is kept. |
+| What follows a fatal or contained error | `ErrorSeverity` variants: `FATAL.escalate(session)` reports `ExitTrigger.FATAL_ERROR`; `CONTAINED.escalate(session)` does nothing | Polymorphism, not a branch at the call site. `escalationTo(session)` composes the two into the one `Consumer<Throwable>` both paths use. A report after the session has already ended changes nothing (`SessionEnd`, AC-APP-56). |
+| Exit status of a fatal error | `ExitTrigger.FATAL_ERROR.leave` calls `exit(70)` (`EX_SOFTWARE`) | Follows the exit status rule: the client may still be there, so non-zero lets its restart clause apply. Its description says the server is stopping after a fatal JVM error so that the client can restart it. The error itself is already on stderr from the containing code. |
+| Containing an `Error` in the job | `SyncAndReconcile.isolated` catches `RuntimeException \| Error` | One catch, no branch: hand whatever was caught to the escalation (a `RuntimeException` is `CONTAINED`, so nothing happens), then log one line `the <step> step failed: <error>`, as today. The next step and later runs go ahead. Escalating **before** logging means a second `OutOfMemoryError` while logging can't prevent the exit. The per-site (`SyncAllSites`) and per-post (`ReconcileIndex`, `CatalogEventListener`) isolation is unchanged: an `Error` skips the rest of its step, which the next run redoes. `IndexWriteLock` releases in `finally`, so a reconcile cut off by an `Error` frees the lock. |
+| Containing an `Error` in a tool call | `ToolFailures.guard` catches `RuntimeException \| Error` | It hands whatever was caught to the escalation first (no branch, as in the job), then applies the rule table, whose rows widen from `RuntimeException` to `Throwable`; no new row. An `Error` matches no row, so it takes the existing generic path: the stack trace to stderr, then `Failed(UNEXPECTED)`. The handler therefore always returns a `ToolOutcome` and the SDK always writes a reply. |
+| The reply to a call that hit a fatal error | Nothing new: `ShutdownSequence` (phase 1) | The handler returns its tool error to the SDK on its own thread while `main` wakes and runs the sequence: the job wait comes first, then the server's **graceful** close. AC-APP-73 proves against the real SDK that the reply is written before the stream closes. If it doesn't hold, the implementer reports back rather than adding a delay. |
+| The job after a fatal error in a step | Nothing new: `StopRequest` (phase 1) | The job thread may begin the next step before `main` calls `stop.request()`; that step then stops at its first unit boundary within the 10 s job wait. No extra stop is wired from the escalation. |
+| Errors on other threads (SDK reader and writer, embedding workers, the parent watch) | Not handled (out of scope) | No default uncaught-exception handler is installed. A dying SDK reader already ends the session (`READER_STOPPED`). |
+| A fatal error inside a model call | `ModelGate` (unchanged) | It converts `RuntimeException` and `LinkageError` into `EmbedderUnavailable`, and lets a `VirtualMachineError` through, so it reaches the job or tool path and is escalated. |
+
+**Alternatives considered** (ADR 0013): log and keep going for every `Error` (rejected: after an `OutOfMemoryError` the process can
+stay alive but broken, the failure mode phase 1 set out to end); exit on every `Error` (rejected: a `LinkageError` such as a
+missing native library recurs on every start, so exiting gives a restart loop that also takes down the tools that work); the
+JVM flag `-XX:+ExitOnOutOfMemoryError` (rejected: it lives on the client's command line, which we don't control, covers only
+`OutOfMemoryError`, and bypasses the clean stop).
+
+**Out of scope** (plan and owner rulings): concurrency, version skew, sync HTTP (phase 3), errors on threads we don't run work on,
+and inspecting causes.
+
+**Resolved phase-2 questions (owner, 2026-12-03; ADR 0013).**
+- **Q-EC1: is `StackOverflowError` fatal?** **Resolved: yes**, as the JDK classifies it. The stack unwinds, but an overflow inside
+  library or lock code can leave state half-updated. The cost: if one post deterministically overflows (e.g. deeply nested HTML
+  during a sync), every restart reaches it again and exits with 70, though each restart serves tools until then. The alternative
+  is to treat it as `CONTAINED` (one extra `instanceof` row in `ErrorSeverity`).
+- **Q-EC2: status 70 (`EX_SOFTWARE`)** for `FATAL_ERROR`, rather than reusing 1 ("startup failed")? Recommended: 70, distinct, in
+  the same `sysexits.h` family as 74 and 76. **Resolved: 70.**
+- **Noted, not blocking:** whether Claude Code actually restarts a server that exits non-zero is unverified (as for 74 and 76). If
+  it doesn't, the owner reconnects by hand, which is still better than a process that is alive but broken.
+
 ## 4. Events
 
 There are no new events. (Phase 1: an exit trigger is an in-process lifecycle signal, not a domain event; nothing outside `app`
@@ -747,6 +809,47 @@ Given the startup run blocked while embedding post 1,
 When the session ends with `INPUT_CLOSED`, the shutdown sequence starts, and the embedder is released 1 s later,
 Then post 1 is in the catalog and its index file exists, posts 2 and 3 are in neither, no `*.tmp` file remains, and the job reported `STOPPED`.
 And when a new `Wiring` is assembled on the same data directory and its startup run completes, all three posts are searchable.
+
+### Error containment (server robustness phase 2; 3.11)
+
+Test kinds as for phase 1. Errors are constructed and thrown by fakes of our own ports or steps (e.g.
+`new OutOfMemoryError("simulated")`); no test exhausts memory. **None of these ACs needs a subprocess:** the path from
+`FATAL_ERROR` to the process exit is phase 1's, already proved for the other triggers by AC-APP-59 and 60, and its status by
+AC-APP-70. The classification is tested on `ErrorSeverity` only (AC-APP-69); the job and tool ACs check only that they hand what
+they catch to the escalation.
+
+**AC-APP-69: Only a `VirtualMachineError` is fatal, and only a fatal error ends the session.** (unit, `ErrorSeverity`)
+Given `OutOfMemoryError`, `StackOverflowError` and `InternalError`,
+When each is classified,
+Then each is `FATAL`.
+And `NoClassDefFoundError`, `UnsatisfiedLinkError`, `ExceptionInInitializerError`, `AssertionError`, `IllegalStateException`, and a `RuntimeException` whose cause is an `OutOfMemoryError`, are each `CONTAINED`.
+And given `escalationTo(session)` over a new `SessionEnd`, passing an `UnsatisfiedLinkError` leaves the session running (`await` still blocks), and then passing an `OutOfMemoryError` ends it with `FATAL_ERROR`.
+And passing a fatal error after the session has ended with `INPUT_CLOSED` leaves `INPUT_CLOSED` as the trigger.
+
+**AC-APP-70: A fatal error leaves with status 70.** (unit, `ExitTrigger`; extends AC-APP-55)
+Given a recording `ProcessExit`,
+When `FATAL_ERROR.leave` is called,
+Then it exits with 70, and its description is non-blank, distinct from the other triggers', and says the server is stopping after a fatal error so the client can restart it.
+
+**AC-APP-71: An `Error` in a job step is logged, and later steps and runs still happen.** (unit, `SyncAndReconcile` with recording fake steps and a recording escalation; then the real `ExecutorJobTimer`)
+Given a scheduled run whose sync step throws `NoClassDefFoundError("x/Y")`,
+When the run executes,
+Then the reconcile step still runs, one stderr line names the sync step and the error, and the escalation received that error before the line was written.
+And given a step that throws `new OutOfMemoryError("simulated")` with the escalation from `ErrorSeverity.escalationTo(session)`, the session ends with `FATAL_ERROR` and the step's line is logged.
+And given the real `ExecutorJobTimer` running that job with a delay of 50 ms, and a sync step that throws `NoClassDefFoundError` on its first call only, a second run starts and its sync step is called again (the schedule is not cancelled).
+
+**AC-APP-72: An `Error` in a tool handler still gets a tool-error reply.** (handler-level, real SDK types; a fake query embedder, our port, that throws)
+Given a query embedder that throws `NoClassDefFoundError`,
+When `search_posts` is called,
+Then the result has `isError = true` and the generic message of AC-APP-6, the stack trace goes to stderr, no exception reaches the SDK, and the escalation received the error.
+And given an embedder that throws `new OutOfMemoryError("simulated")`, the result is the same tool error, and the escalation received it before the stack trace was written.
+And the next `search_posts` call, with an embedder that answers, is answered normally.
+
+**AC-APP-73: A call that hits a fatal error is answered before the server closes.** (in-process, real SDK on piped streams, as AC-APP-58)
+Given `BlogMcpServer` started on piped stdin and stdout with tools whose query embedder throws `new OutOfMemoryError("simulated")`, the escalation from `ErrorSeverity.escalationTo(session)`, a thread that (as `Main` does) awaits the session end and then runs a `ShutdownSequence` over a fake `JobTimer` (our port, answering `STOPPED` at once), the real server close and a fake provider drain, and a valid `initialize` already answered,
+When a `tools/call` for `search_posts` is written to stdin,
+Then a JSON-RPC response with that request's ID, `isError = true` and the generic message is read from stdout, before stdout closes.
+And the session end holds `FATAL_ERROR`, and the shutdown sequence has closed the server.
 
 ### Persistence (3a, approved)
 
