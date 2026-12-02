@@ -33,7 +33,6 @@ import nz.sounie.blogmcp.search.domain.index.VectorIndex;
 import nz.sounie.blogmcp.search.domain.text.ChunkingPolicy;
 import nz.sounie.blogmcp.search.domain.text.PassageComposition;
 import nz.sounie.blogmcp.shared.event.InProcessEventBus;
-import nz.sounie.blogmcp.shared.job.StopSignal;
 
 /**
  * Constructs everything: the file repositories on the data directory, the catalog and search use
@@ -62,14 +61,14 @@ public final class Wiring {
 
   /**
    * As {@link #assemble(Path, SiteDirectory, Adapters, PrintStream)}, with the job's steps
-   * consulting the stop signal between units (app.md 3.10).
+   * consulting the app's stop request between units (app.md 3.10).
    */
   public static Wiring assemble(
       Path dataDirectory,
       SiteDirectory sites,
       Adapters adapters,
       PrintStream errors,
-      StopSignal stop) {
+      StopRequest stop) {
     throw new UnsupportedOperationException("not implemented yet");
   }
 

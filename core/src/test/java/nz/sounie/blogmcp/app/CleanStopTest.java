@@ -32,7 +32,6 @@ import nz.sounie.blogmcp.catalog.domain.sync.SourceEntry;
 import nz.sounie.blogmcp.search.adapter.out.FakeEmbedder;
 import nz.sounie.blogmcp.search.adapter.out.FakeTokenCounter;
 import nz.sounie.blogmcp.search.domain.index.PostMatch;
-import nz.sounie.blogmcp.shared.job.StopSignal;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -71,7 +70,7 @@ class CleanStopTest {
     return source;
   }
 
-  private Wiring wiring(FakeEmbedder embedder, StopSignal stop) {
+  private Wiring wiring(FakeEmbedder embedder, StopRequest stop) {
     FakeBlogSource wordPress = threeNewPosts();
     Adapters adapters =
         new Adapters(
@@ -140,7 +139,7 @@ class CleanStopTest {
         .as("the job's sync report")
         .contains("sync of sounie-wp STOPPED");
 
-    Wiring nextSession = wiring(new FakeEmbedder(), StopSignal.NEVER);
+    Wiring nextSession = wiring(new FakeEmbedder(), new StopRequest());
     nextSession.job().run();
 
     assertThat(found(nextSession, "gardens"))

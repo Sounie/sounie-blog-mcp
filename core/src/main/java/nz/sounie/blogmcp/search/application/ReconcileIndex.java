@@ -7,7 +7,6 @@ import nz.sounie.blogmcp.search.domain.index.IndexWork;
 import nz.sounie.blogmcp.search.domain.index.PostIndexer;
 import nz.sounie.blogmcp.search.domain.index.VectorIndex;
 import nz.sounie.blogmcp.search.domain.reconcile.ReconcilePlan;
-import nz.sounie.blogmcp.shared.job.StopSignal;
 
 /**
  * Compares the catalog's current posts with the index and applies the plan one post at a time. A
@@ -37,7 +36,7 @@ public final class ReconcileIndex {
    * As {@link #run()}, applying no further decision once a stop is requested; the decision in
    * flight finishes (app.md 3.10).
    */
-  public ReconcileReport run(StopSignal stop) {
+  public ReconcileReport run(ReconcileStop stop) {
     throw new UnsupportedOperationException("not implemented yet");
   }
 
