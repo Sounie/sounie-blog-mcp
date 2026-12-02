@@ -8,6 +8,9 @@ Status:
   of the next one. ACs: AC-APP-48 and AC-APP-50, plus a manual check (3.4). AC-APP-49 was dropped in draft and is retired.
 - **Search by image (ADR 0011 phase 4): approved by the owner on 2026-10-15** and implemented on `feature/find-posts-like-image`. It adds the
   `find_posts_like_image` tool for providers with an image embedder (3.9). ACs: AC-APP-51 to 54, plus AC-SRCH-81 to 85.
+- **Session end and clean stop (server robustness phase 1): approved by the owner on 2026-12-03** on `feature/server-lifecycle`.
+  The process exits whenever the session can no longer serve, and the job stops between units of work (3.10, ADR 0012).
+  ACs: AC-APP-55 to 68.
 - **Embedding providers, classpath discovery and provider-keyed search paths:** ADR 0009 (accepted 2026-10-09) and ADR 0010 (accepted 2026-10-11) are implemented on `main`. The open review items are listed in ADR 0010's implementation status.
 
 SDK facts come from MCP Java SDK v2.0.1 (researcher, 2026-10-03). Section 8 keeps the ones that still inform a 3b decision.
@@ -22,7 +25,8 @@ This slice turns the two contexts into a program that the owner registers with `
   plus `find_posts_like_image` (search's `FindPostsLikeImage`) when the provider can embed images **(ADR 0011 phase 4, 3.9)**;
 - **persists** the catalog (posts and checkpoints) and the vector index to files, so a restart neither re-syncs nor re-embeds everything **(3a)**;
 - **composes and runs** everything **(3b)**: configuration and the data directory, the event bus, and the background
-  sync-then-reconcile job at startup and then every `syncEveryHours` (default 24). It exits when Claude closes stdin;
+  sync-then-reconcile job at startup and then every `syncEveryHours` (default 24). It exits whenever the session can no longer
+  serve: stdin closes, the stdin reader stops, a read fails, a signal arrives or the parent process dies (3.10);
 - ships a runnable **shadow jar** **(3b)**.
 
 It is **not** a bounded context with its own business rules. `app` holds no domain logic. Each decision it
@@ -58,7 +62,20 @@ layers and constructs their adapters. The persistence adapters live in each cont
 | Sync interval | How long to wait between the end of one sync-and-reconcile run and the start of the next. It is set by `syncEveryHours` in the config file (a whole number, at least 1). If omitted, it is **24 hours**. | `SyncInterval` (`catalog.domain.site`) |
 | Sync interval setting | What the config file says about the interval, before validation: `Omitted`, `WholeHours(n)` or `Unparseable(text)`. A value below 1 hour, or an unparseable one, is a configuration violation, reported together with the other violations. | `SyncIntervalSetting` (sealed, `catalog.domain.site`) |
 | Stdout guard | Keeps stdout for protocol only. At startup, the real stdout is captured and handed to the transport (`StdioServerTransportProvider(mapper, in, out)`), and `System.out` is redirected to stderr. A stray `println`, ours or a library's, therefore can never corrupt the protocol. | `StdoutGuard` (`app`) |
-| End of input | Stdin reaching end of file, meaning Claude has gone away. Our wrapper around the stdin stream given to the transport detects it, and `Main`, which waits on it, then exits. | `EndOfInputWatch` (`app`) |
+| End of input | Stdin reaching end of file, meaning Claude has gone away. Our wrapper around the stdin stream given to the transport detects it, and (phase 1) also a read that fails with an `IOException`, which it reports and then rethrows unchanged. It reports each as an exit trigger. | `EndOfInputWatch` (`app`) |
+| Session end | (phase 1) The moment the MCP session can no longer serve, whatever the cause. It is recorded **once**: the first exit trigger reported wins, and later ones change nothing. `main` waits for it. | `SessionEnd` (`app`): `report(ExitTrigger)`, `await()` returning the winning trigger |
+| Exit trigger | (phase 1) Why the session ended. A closed set; each variant owns its stderr description and its exit status:<br>• `INPUT_CLOSED`: stdin reached end of file. Status 0;<br>• `PARENT_GONE`: the parent process died with stdin still open. Status 0;<br>• `INPUT_FAILED`: a read from stdin threw an `IOException`. Status 74;<br>• `READER_STOPPED`: the SDK's session closed without end of file or a read error (a bad line, an oversized line, or any other session close). Status 76;<br>• `SIGNALLED`: SIGTERM or SIGINT. No status of ours: the JVM is already exiting with its signal status (143 or 130). | `ExitTrigger` (enum, `app`), `leave(ProcessExit)` |
+| Exit status rule | (phase 1) **Non-zero means "the client may still be there and should restart me".** So 0 when the client has gone (end of input, parent gone), non-zero when we stopped serving a client that may still be waiting (74, 76, from `sysexits.h`: `EX_IOERR`, `EX_PROTOCOL`). Status 1 stays "startup failed". A signal's status is the JVM's and is not ours to choose (3.10). | `ExitTrigger` |
+| Process exit | (phase 1) Our port for ending the process with a status. Production: `System::exit`. Tests use a recording fake. | `ProcessExit` (functional interface, `app`) |
+| Session closed (reader stopped) | (phase 1) The SDK's stdio session closing for any reason. SDK 2.0.1 closes the session on every exit from its reader loop and offers no callback, so `BlogMcpServer` observes the session transport's close itself and calls a callback that `app` supplies. A close caused by our own shutdown arrives after the session end is recorded, so it changes nothing. | `BlogMcpServer.start(..., Runnable onSessionClosed)` (`app.mcp`) |
+| Parent watch | (phase 1) Ends the session when the process that launched us dies, as LSP's `processId` rule does. The parent handle is taken **once** at startup with `ProcessHandle.current().parent()`, and its `onExit()` reports `PARENT_GONE`. If startup finds no parent, one stderr line says so and the server runs without a parent watch. | `ParentWatch` (`app`) |
+| Unit of work | (phase 1) The smallest piece of job work that is finished once started: a sync step, a page fetch, a post (a page entry or a withdrawal, including its indexing through the synchronous bus), or one reconcile decision. A **unit boundary** is the point between two units. | lifecycle.md 5.1 |
+| Stop signal | (phase 1) Tells long-running work whether a stop has been requested. Work consults it only at unit boundaries, so the unit in flight always finishes. Phase 6's refresh timebox is another source of the same signal. | `StopSignal` (`shared.job`, JDK only): `stopRequested()`, `untilStopped(Stream<T>)`, `NEVER` |
+| Stop request | (phase 1) The app's stop signal for the job: set once by the shutdown sequence, never cleared. | `StopRequest` (`app`, implements `StopSignal`), `request()` |
+| Stop between units | (phase 1) How the job ends on shutdown: no new run, step, page or post starts; the post in flight finishes embedding and is saved; then the job thread reports that it has stopped. Not the whole run (owner decision). | `StopRequest`, `JobTimer.awaitStopped` |
+| Job stop | (phase 1) The result of waiting for the job: `STOPPED` (the running run returned, or none was running) or `STILL_RUNNING` (the bound passed). `STILL_RUNNING` writes one stderr line; the shutdown continues. | `JobStop` (enum, `app`) |
+| Shutdown sequence | (phase 1) What runs once the session has ended, **once** per process: request the stop and wait for the job (at most 10 s), close the server (at most 2 s), drain the embedder (the shutdown drain, at most 5 s). The first caller runs it; any later caller (the shutdown hook during a signal, or `main` after the hook began) waits for it to finish, at most 20 s. | `ShutdownSequence` (`app`), `JOB_WAIT`, `MAX_TOTAL` |
+| Shutdown hook | (phase 1) The JVM hook. It reports `SIGNALLED`, then joins the shutdown sequence. It never waits for `main` to exit. On our own `System.exit` the sequence is already done, so it returns at once. | `ShutdownHook` (`app`) |
 | Stored files | The JDK-only helper that finds, sweeps and reads a repository's stored JSON files, for both contexts' file adapters. | `StoredFiles` (`shared.storage`) |
 | Atomic file write | Write to a temporary file in the **same directory** (so the same file store), force it to disk, then move it over the target with `ATOMIC_MOVE`. A reader sees either the old file or the new one, never a partial one. | `AtomicFile` (`shared.storage`) |
 | Temporary file | `*.tmp` left behind by a crash mid-write. It is deleted at load, never read. | `AtomicFile.sweep` |
@@ -70,8 +87,8 @@ layers and constructs their adapters. The persistence adapters live in each cont
 | Model compatibility | Only the selected provider/profile subtree is opened. Within that subtree, an index file whose stored model ID differs from the current `PassageEmbedder.modelId()` is incompatible and is handled by `IndexFileLoader`; switching provider profiles never opens or deletes another profile's subtree. | `IndexFileLoader` (`search.adapter.out`), returning `IndexFileLoad` (sealed: `Loaded`, `IncompatibleModel`, `Unreadable`) |
 | Sync-and-reconcile job | One background run of steps, in sequence on one thread. A **scheduled run** is `SyncAllSites.run(INCREMENTAL)` and then `ReconcileIndex.run()`. The **startup run** (the first run of a session) adds a **startup reconcile** in front: `ReconcileIndex.run()`, then `SyncAllSites.run(startupSyncMode)`, then `ReconcileIndex.run()`. Each step's failure is caught and logged, and the next step still runs. | `SyncAndReconcile` (`app`), with the steps for each run chosen once (3.4) |
 | Startup reconcile | The reconcile that opens the startup run, before any sync step. It indexes posts that an earlier session saved to the catalog but never finished indexing: indexing cut off by the shutdown drain, refused by the drained gate, or with pending images. Such posts get no new catalog event, and a reconcile otherwise runs only after a sync step, which may never complete in short sessions. | `SyncAndReconcile` startup run |
-| Job timer | Our own port that runs a job now and then repeatedly with a **fixed delay** (the sync interval) between the end of one run and the start of the next, on one daemon thread. Runs therefore never overlap. | `JobTimer` (port, `app`), `ExecutorJobTimer` (production) |
-| Shutdown drain | (fix/shutdown-waits-for-embedding, approved 2026-10-14) The JVM shutdown hook, registered once at startup, that calls the provider shutdown (search glossary) with a wait of at most **5 seconds**, so no thread is inside ONNX Runtime when the JVM tears down native libraries. It runs on every JVM exit: end of input (`System.exit(0)`), SIGTERM and SIGINT. It writes one stderr line only if the wait timed out. | `ShutdownDrain` (`app`), constant `MAX_WAIT = 5 s` |
+| Job timer | Our own port that runs a job now and then repeatedly with a **fixed delay** (the sync interval) between the end of one run and the start of the next, on one daemon thread. Runs therefore never overlap. (Phase 1:) `awaitStopped(bound)` starts no further run, **never interrupts** the running one, and waits up to the bound for it to return. | `JobTimer` (port, `app`), `ExecutorJobTimer` (production) |
+| Shutdown drain | (fix/shutdown-waits-for-embedding, approved 2026-10-14; phase 1: now the last step of the shutdown sequence, not the hook itself) The step that calls the provider shutdown (search glossary) with a wait of at most **5 seconds**, so no thread is inside ONNX Runtime when the JVM tears down native libraries. It runs on every exit trigger, because every trigger runs the shutdown sequence. It writes one stderr line only if the wait timed out. | `ShutdownDrain` (`app`), constant `MAX_WAIT = 5 s` |
 | Snippet | (search; changed in this slice) The first 60 words of the best chunk. If the chunk is longer, a trailing ` …` is added. | `Snippet` (`search.domain.index`) |
 | Post reference | (catalog; new in this slice) The text given to `get_post`. It is either a **URL** (it starts with a scheme and `://`) or a **post ID** (anything else). | `PostReference` (sealed `ById`, `ByUrl`; `catalog.domain.post`) |
 
@@ -238,7 +255,8 @@ How the running process starts, runs its job and stops, target and current: [`do
    sync in `StorageHealth.startupSyncMode()`, then a reconcile. Later runs are **scheduled runs**: a sync in `INCREMENTAL`, then a
    reconcile. The server already answers from the persisted index while the first run is in progress.
 8. Wait for end of input. Then call `closeGracefully()` on the server and `System.exit(0)`. `Main` does not rely on the transport's
-   threads to keep the JVM alive (UNVERIFIED), and the timer's thread is a daemon.
+   threads to keep the JVM alive, and the timer's thread is a daemon. **Phase 1 replaces this step** (3.10): start the parent
+   watch, wait for the **session end**, run the **shutdown sequence**, then leave with the exit trigger's status.
 
 A run in progress at exit, or a SIGTERM, needs no special handling **for data**: every write is atomic and nothing is buffered (3.3),
 so the worst case is that the next start's sync repeats a little work.
@@ -408,9 +426,71 @@ parse the arguments, call `FindPostsLikeImage`, present the outcome.
 - **Output schema:** the same as `search_posts`: `{results: [SearchResultView]}`, with the optional
   `matchedImage`.
 
+### 3.10 Session end and clean stop (server robustness phase 1; approved 2026-12-03)
+
+Plan: `docs/plans/server-robustness.md`, phase 1. Target behaviour: [`lifecycle.md`](../reference/lifecycle.md) sections 2, 3, 6
+and 7, whose phase-1 open decisions are settled below. Structural decisions: ADR 0012.
+
+**Why.** On 2026-12-02 one process stayed alive but deaf after the SDK's reader stopped on a bad line, and another outlived its
+client by about 20 days. In both cases `main` waited only for end of file. Separately, every exit interrupted the job mid-post.
+
+**Shape.** Several *detectors* report an `ExitTrigger` to one `SessionEnd`; the first wins. `main` waits for it, runs the one
+`ShutdownSequence`, then calls `trigger.leave(processExit)`. No caller asks "which trigger was it?": each trigger owns its
+description and its status. The job stops through a `StopSignal` that the work consults only between units.
+
+```
+Main (straight line, after the 3.4 startup steps):
+  SessionEnd session = new SessionEnd()
+  StopRequest stop = new StopRequest()                         // given to Wiring, so the use cases see it
+  ShutdownSequence sequence = new ShutdownSequence(stop, timer, server, drain, errors)
+  register ShutdownHook(session, sequence)                     // replaces registering ShutdownDrain directly
+  start server on EndOfInputWatch(stdin, session), onSessionClosed = () -> session.report(READER_STOPPED)
+  ProcessHandle.current().parent().ifPresentOrElse(p -> ParentWatch.start(p, session), logNoParent)
+  schedule the job
+  ExitTrigger trigger = session.await()
+  errors.println(trigger.description())
+  sequence.run()
+  trigger.leave(System::exit)
+```
+
+| Decision | Owner | Notes |
+|---|---|---|
+| Which trigger ended the session | `SessionEnd` (first report wins; a `CompletableFuture<ExitTrigger>`-like holder) | Ordering makes the reasons right without branching. On end of file or a read error, the stream wrapper reports from the SDK's reader thread **before** the SDK's `finally` closes the session, so `INPUT_CLOSED`/`INPUT_FAILED` beat `READER_STOPPED`. Our own `closeGracefully()` during shutdown also closes the session, but the end is already recorded. |
+| End of file and read errors | `EndOfInputWatch` (extended) | `read() < 0` reports `INPUT_CLOSED`. An `IOException` reports `INPUT_FAILED` and is rethrown unchanged, so the SDK sees exactly what it saw before. |
+| A bad line, an oversized line, or any other session close | `BlogMcpServer` (`app.mcp`) | It builds the server on a small decorator of the SDK's `McpServerTransportProvider` that wraps the session transport handed to the session factory, and calls `onSessionClosed` when that transport is closed. That is "our stdin reader has stopped, whatever the cause". `app.mcp` takes a plain `Runnable`, so it never depends on `app`'s types. The decorator wraps real SDK objects in production and is tested against the real SDK on piped streams (AC-APP-58): no double of an SDK type. AC-APP-58 proves against the real SDK that a session close reaches the decorated transport (Q-LC1, resolved: not researched). If it fails, the implementer picks another mechanism that passes AC-APP-58 and 59 and records it in ADR 0012. |
+| Parent death | `ParentWatch` | The parent is taken once at startup, `ProcessHandle.current().parent()`, and `onExit()` on that handle reports `PARENT_GONE`. Documented JDK API only; no polling of our own. AC-APP-61 proves it on macOS (development) and Linux (CI) by killing a real parent; if that test passes, no fallback is added (owner, 2026-12-03). An empty `parent()` at startup gives one stderr line and no watch. |
+| Signals | `ShutdownHook` | It reports `SIGNALLED`, then calls `sequence.run()`, which either runs the sequence or waits for the run already in progress. It never waits for `main`, whose `System.exit` blocks once the JVM is shutting down. |
+| Exit status | `ExitTrigger.leave(ProcessExit)` | `INPUT_CLOSED` and `PARENT_GONE` call `exit(0)`; `INPUT_FAILED` calls `exit(74)`; `READER_STOPPED` calls `exit(76)`; `SIGNALLED` calls nothing, because the JVM is already exiting with its own signal status and `System.exit` would only block. The rule is in the glossary ("Exit status rule"). |
+| The shutdown steps, their order and their bounds | `ShutdownSequence` | 1. `stop.request()`, then `timer.awaitStopped(JOB_WAIT = 10 s)`, and the `JobStop` writes one line if `STILL_RUNNING`. 2. `server.close()`, bounded at 2 s inside `BlogMcpServer` (one line, then an immediate close, if it times out). 3. `ShutdownDrain.run()` (5 s, unchanged). It runs once per process: later callers wait for completion, at most `MAX_TOTAL = 20 s`. Each step's outcome is already a type (`JobStop`, `EmbedderShutdown`), so the sequence has no branches. |
+| Waiting for the job, without interrupting it | `ExecutorJobTimer.awaitStopped(bound)` | `shutdown()` (not `shutdownNow()`): the periodic task is cancelled, the running run is **not** interrupted, then `awaitTermination(bound)`. Never interrupting matters: an interrupt can abort an NIO file write half-way (the channel closes), leaving a `.tmp` and no saved post, which is exactly what the clean stop must avoid. The thread stays a daemon, so a run that outlives the bound ends with the process. |
+| What "a unit" is, and stopping between them | `StopSignal.untilStopped(stream)` (`shared.job`), used at each loop over units | `untilStopped` is `takeWhile(x -> !stopRequested())`: the stream ends before the next unit, never inside one. Used by:<br>• `SyncAndReconcile`: over a run's steps;<br>• `SyncAllSites`: over the posts of a removed site;<br>• `SyncRun`: before each page fetch and over each page's entries;<br>• `ReconcileIndex`: over the plan's decisions.<br>`IndexPost` and `CatalogEventListener` are unchanged: a post's indexing runs inside its sync unit, through the synchronous bus. |
+| What a stopped sync reports | `SyncRun` gives `SyncOutcome.STOPPED` (catalog glossary) | Same rules as `PARTIAL` for the checkpoint and withdrawals. `RunLog` prints it like any other outcome. |
+| How the signal reaches the use cases | A parameter per run: `SyncAllSites.run(mode, signal)`, `ReconcileIndex.run(signal)` | Per run, not per instance, so phase 6 can pass a refresh's timebox for one run only. The existing no-signal forms may remain as delegates with `StopSignal.NEVER`. `Wiring` captures the app's `StopRequest` in the job's step lambdas. |
+| Tool calls while stopping | Nothing (no code) | They are answered from the current index until the server closes. The embedder is drained only after the server closes, so a query in progress still completes. A call arriving after the drain fails with the existing `EmbedderUnavailable` tool error (AC-APP-6). |
+
+**Settlements of the phase-1 open decisions (lifecycle.md section 10; approved by the owner 2026-12-03, also in ADR 0012).**
+The owner also ruled: keep 74 and 76 distinct; `PARENT_GONE` exits with 0; `shared.job` is the new shared package for
+`StopSignal`; Q-LC1 is not researched (below).
+- **Exit codes:** 0 for `INPUT_CLOSED` and `PARENT_GONE`; 74 for `INPUT_FAILED`; 76 for `READER_STOPPED`; 1 for startup failures
+  (unchanged); after SIGTERM or SIGINT the JVM's own status (143 or 130, asserted by AC-APP-60). **Status 0 after SIGTERM is not
+  pursued.** Getting it would need `Runtime.halt` in the hook, which skips the remaining hooks, including the `deleteOnExit`
+  cleanup of the in-process Gemma2 model directory (`BundledModelFiles`), or the unsupported `sun.misc.Signal` API. The client
+  sent the signal itself, so it doesn't apply the restart clause to that exit.
+- **Wait bounds:** job 10 s, server close 2 s, drain 5 s (unchanged), so at most about 17 s in total, and a joining caller waits
+  at most 20 s. Claude Code's wait before SIGTERM is unverified and probably shorter. That is acceptable: SIGTERM joins the
+  running sequence, and SIGKILL loses at most the post in flight, never a consistent file.
+- **Page fetch in flight:** awaited within the job bound, never interrupted. It writes nothing, so if the bound passes the
+  process simply exits around it. Phase 3's per-attempt timeout bounds it properly.
+- **Parent watch:** `onExit()` on the parent handle captured at startup, verified by a test (AC-APP-61). No fallback unless that
+  test fails.
+
+**Out of scope** (plan): several concurrent agents, older binaries, data-directory locking, `ModelGate` fairness, error
+containment (phase 2), the search-triggered refresh (phase 6), and closing ONNX sessions or DJL tokenizers.
+
 ## 4. Events
 
-There are no new events. `app` wires the existing catalog integration events to search's `CatalogEventListener`.
+There are no new events. (Phase 1: an exit trigger is an in-process lifecycle signal, not a domain event; nothing outside `app`
+consumes it.) `app` wires the existing catalog integration events to search's `CatalogEventListener`.
 
 ## 5. Context map
 
@@ -570,6 +650,100 @@ And for the `onnx` and `gemma2-server` jars, the tool list has no `find_posts_li
 
 Fixture note: the fixture builder indexes I's image without HTTP. `Adapters` carries the `ImageSource` used for post images (production: `HttpImageSource`), and the test supplies a fake of that port, which is ours, that decodes the image from test resources. An image-capable provider then embeds it as in production. For a text-only provider the image is never fetched (AC-SRCH-68).
 
+### Session end and clean stop (server robustness phase 1; 3.10)
+
+Test kinds: **unit** (one type, no threads beyond what the type owns); **in-process** (real SDK or real `Wiring` on piped
+streams and temporary directories, with fakes of our own ports only); **subprocess** (`@Tag("jar")`, run by `jarTest` against each
+provider jar using `ShadowJarTest`'s `ServerProcess` helper: spawn the jar and write to its stdin directly, because a bad line
+cannot be sent through `McpClient`). The edge cases of `ExitTrigger`, `SessionEnd` and `StopSignal` are tested on those types
+only. AC-APP-12 (stdin closed gives status 0) stays as it is, now through `INPUT_CLOSED`.
+
+**AC-APP-55: Each exit trigger leaves with its own status.** (unit, `ExitTrigger`)
+Given a recording `ProcessExit`,
+When each trigger's `leave` is called,
+Then `INPUT_CLOSED` and `PARENT_GONE` exit with 0, `INPUT_FAILED` with 74, `READER_STOPPED` with 76, and `SIGNALLED` calls nothing.
+And each trigger has a distinct, non-blank description naming its cause (e.g. `READER_STOPPED` mentions an unreadable or oversized input line).
+
+**AC-APP-56: The first trigger reported ends the session; later ones change nothing.** (unit, `SessionEnd`)
+Given a session end,
+When `INPUT_CLOSED` is reported and then `READER_STOPPED`,
+Then `await()` returns `INPUT_CLOSED`, both before and after the second report.
+And when 8 threads report different triggers at once, every `await()` returns the same single trigger.
+And `await()` blocks until the first report.
+
+**AC-APP-57: End of file and read errors on stdin are reported, and the reader sees no difference.** (unit, `EndOfInputWatch`)
+Given the watched stream over `abc` and then end of file,
+When it is read to the end with `read()` and with `read(byte[], int, int)`,
+Then the bytes come through unchanged and the session end receives `INPUT_CLOSED`.
+And given an underlying stream that throws `IOException("boom")` on its second read, the same exception reaches the caller and the session end receives `INPUT_FAILED`.
+
+**AC-APP-58: The server reports its session closing, whatever the cause.** (in-process, real SDK on piped streams)
+Given `BlogMcpServer` started on piped stdin and stdout with a recording `onSessionClosed`, and a valid `initialize` already answered (the callback not yet called),
+When the next line is a blank line, `not json`, `{"hello":1}`, `[]`, or a line longer than 16 MB (one case per test),
+Then `onSessionClosed` is called within 5 s.
+And when the piped stdin is closed instead, `onSessionClosed` is also called (the session end then already holds `INPUT_CLOSED`, by AC-APP-56).
+
+**AC-APP-59: A bad input line ends the process with status 76.** (subprocess)
+Given the jar running with a config whose only site is unreachable, and a valid `initialize` written to its stdin and answered,
+When a blank line is written and stdin is kept open,
+Then the process exits within 20 s with status 76, and stderr contains the `READER_STOPPED` description.
+
+**AC-APP-60: SIGTERM runs the shutdown sequence and exits with the JVM's signal status.** (subprocess)
+Given the jar running and initialised, with stdin kept open,
+When it is sent SIGTERM (`Process.destroy()` on macOS and Linux),
+Then it exits within 20 s with status 143, and stderr contains the `SIGNALLED` description, showing that the sequence ran.
+
+**AC-APP-61: The server exits when its parent process dies, even though stdin stays open.** (subprocess, on macOS and Linux)
+Given the jar started by an intermediate parent process (e.g. a shell), whose stdin is a pipe that stays open after the parent is gone, and whose stderr goes to a file,
+When the parent is killed with SIGKILL,
+Then the server process is no longer alive within 15 s, and its stderr file contains the `PARENT_GONE` description.
+(This is the test that proves `onExit()` on the startup parent handle works for a non-child process, as the owner required. The exit status of a process that is not our child cannot be read, so the status 0 is covered by AC-APP-55.)
+And (unit, `ParentWatch`) given a real child process as the watched handle, when it is destroyed, `PARENT_GONE` is reported within 15 s.
+
+**AC-APP-62: Work stops at the next unit boundary, never inside a unit.** (unit, `StopSignal`)
+Given `untilStopped` over the units 1, 2 and 3, and a consumer that requests a stop while it handles unit 2,
+When the stream is consumed,
+Then units 1 and 2 are handled completely and unit 3 is never started.
+And with a stop requested before the first unit, no unit is started. With `StopSignal.NEVER`, every unit is handled.
+
+**AC-APP-63: A stopped sync saves the post in flight and starts no other.** (catalog application, fakes of `BlogSource` and the repositories)
+Given an oldest-first source with two pages of three entries each, a `RECONCILE`-mode sync of the site, and a stop requested while the second entry of page 2 is being saved,
+When the sync runs,
+Then entry 2 of page 2 is saved and its event published, entry 3 is not touched, no further page is fetched, and the report says `STOPPED` with 2 pages fetched.
+And the checkpoint has moved through page 1 only, no post is withdrawn, and `markReconciled` did not happen.
+And given a stop requested before the sync starts, no page is fetched and the report says `STOPPED` with 0 pages.
+
+**AC-APP-64: A stopped reconcile finishes the decision in flight and leaves the rest.** (search application, `FakeEmbedder` and in-memory index)
+Given a plan that adds three posts, and a stop requested while the first post is being embedded,
+When the reconcile runs,
+Then the first post is saved to the index, the other two are not, the report lists only the first as `ADDED`, and the index write lock is free afterwards (an `IndexPost.apply` on another thread completes).
+And the next reconcile with `StopSignal.NEVER` adds the other two.
+
+**AC-APP-65: A stopped job starts no new step.** (unit, `SyncAndReconcile` with recording fake steps)
+Given the startup run (reconcile, sync, reconcile), and a stop requested during the first reconcile,
+When the run executes,
+Then only the first reconcile is recorded. No later step starts, and no error is logged.
+
+**AC-APP-66: The job timer waits for the running run without interrupting it.** (unit, the real `ExecutorJobTimer`)
+Given a run that is still going when `awaitStopped(2 s)` is called, and that returns 200 ms later,
+When the timer is asked to stop,
+Then `awaitStopped` returns `STOPPED` only after the run has returned. The run's thread was never interrupted, and no further run starts.
+And given a run that does not return within the bound (tested with a short bound), `awaitStopped` returns `STILL_RUNNING` once the bound has passed. `JobStop.STILL_RUNNING` writes one stderr line naming the bound, and `STOPPED` writes nothing.
+And given no run in progress (between runs), `awaitStopped` returns `STOPPED` at once.
+
+**AC-APP-67: The shutdown sequence runs once, in order, and every wait is bounded.** (unit, `ShutdownSequence` with a fake `JobTimer`, a recording closer and a fake provider)
+Given recording fakes,
+When `run()` is called,
+Then the order is: stop requested, job awaited with 10 s, server closed, embedder drained with 5 s (via `ShutdownDrain`).
+And when two threads call `run()` at once, each step happens exactly once, and the second caller returns only after the first run has finished.
+And given a job that answers `STILL_RUNNING`, one stderr line is written and the server is still closed and the embedder still drained.
+
+**AC-APP-68: Closing stdin while a post is being indexed saves that post and no other; the next session finishes the rest.** (in-process: real `Wiring` on a temporary data directory, the real `ExecutorJobTimer` and `ShutdownSequence`, a fake `BlogSource` with three new posts, and a `FakeEmbedder` that blocks on its first call until released)
+Given the startup run blocked while embedding post 1,
+When the session ends with `INPUT_CLOSED`, the shutdown sequence starts, and the embedder is released 1 s later,
+Then post 1 is in the catalog and its index file exists, posts 2 and 3 are in neither, no `*.tmp` file remains, and the job reported `STOPPED`.
+And when a new `Wiring` is assembled on the same data directory and its startup run completes, all three posts are searchable.
+
 ### Persistence (3a, approved)
 
 **AC-APP-24: Posts and checkpoints survive a restart.**
@@ -674,6 +848,8 @@ retired and not reused. AC-APP-49 (dropped from the shutdown-drain draft) is als
   serves at once, so only the very first start is affected.
 - **Rest of the shutdown sequence** (old AC-APP-33's `ShutdownSignal`, `ShutdownSequence`, waiting for the whole job run, closing
   ONNX sessions and the DJL tokenizers): writes are atomic, so exiting mid-run loses nothing that the next sync does not redo.
+  (Phase 1 of the server robustness plan adds a `ShutdownSequence` that waits for the **post in flight**, not the whole run, 3.10.
+  Waiting for the whole run, and closing ONNX sessions and DJL tokenizers, stay deferred.)
   The part that prevents the native crash, the **shutdown drain**, is no longer deferred (3.4, AC-APP-48, plus the startup reconcile, AC-APP-50). It waits
   only for the in-flight model call, at most 5 s. Token counting through the DJL tokenizer happens outside the model gate and is
   not drained; no crash has been seen from it.
@@ -690,7 +866,7 @@ Only the answers that still inform a kept decision are listed.
 
 | Item | Status | Effect on the model |
 |---|---|---|
-| R-1 stdio server | **Resolved**, except how the process stays alive (UNVERIFIED) | `StdioServerTransportProvider(mapper, in, out)` takes our own streams, which `StdoutGuard` relies on. `Main` waits for end of input through `EndOfInputWatch`, so nothing relies on the transport's threads. |
+| R-1 stdio server | **Resolved** (updated 2026-12-03, server robustness phase 1) | `StdioServerTransportProvider(mapper, in, out)` takes our own streams, which `StdoutGuard` relies on. Researcher, 2026-12-02: every exit from the SDK's reader loop (end of file, a bad or oversized line, an `IOException`) runs `session.close()`, and the SDK exposes no callback for it. Production showed that waiting only for end of file leaves the process alive and deaf. So whether the transport's threads keep the JVM alive no longer matters: the non-daemon `main` waits for the **session end**, whose triggers include the session closing for any reason, and then ends the process explicitly with `System.exit` (3.10). The one remaining SDK detail, that `McpServerSession.close()` reaches the session transport's `close()`, is Q-LC1, resolved by proving it with AC-APP-58. |
 | R-2 tool registration | **Resolved** | `Tool.builder(name, mapper, json)`, `ToolAnnotations`, `SyncToolSpecification`; arguments are `Map<String, Object>`. |
 | R-3 results | **Resolved** | `CallToolResult` with `structuredContent`, `addTextContent` and `isError`. `outputSchema` is supported. We use `isError` for recoverable errors, and never `McpError`. |
 | R-4 validation | **Resolved, with a decision** | The SDK validates inputs by default; we turn that off with `validateToolInputs(false)`, so `ToolArguments` is the single owner and `limit` clamping works. |
@@ -705,8 +881,19 @@ Only the answers that still inform a kept decision are listed.
 | R-15 atomic move (3a) | **Partly resolved**; replace semantics UNVERIFIED from source | The temporary file stays in the target directory, and AC-APP-41 proves replace-on-move on both platforms. |
 | R-16 install command | **Resolved** | Section 10. |
 
-**Still UNVERIFIED** (none blocks 3b): whether the transport's threads keep the JVM alive (`Main` does not rely on it), and
-whether `rename(2)` replaces atomically on both platforms (AC-APP-41).
+**Still UNVERIFIED** (none blocks 3b): whether `rename(2)` replaces atomically on both platforms (AC-APP-41). (Whether the
+transport's threads keep the JVM alive no longer matters, see R-1.)
+
+**Resolved phase-1 questions** (3.10; owner, 2026-12-03):
+- **Q-LC1:** does SDK 2.0.1's `McpServerSession.close()` call the session transport's `close()`, so a decorated session transport
+  observes every session close? **Not researched.** AC-APP-58 proves it against the real SDK. If it fails, the implementer picks
+  another way to observe the session closing that passes AC-APP-58 and 59, and records it in ADR 0012.
+- **Distinct codes 74 and 76:** kept.
+- **`PARENT_GONE` status:** 0.
+- **Where `StopSignal` lives:** the new JDK-only shared package `shared.job`.
+
+Note: Claude Code's wait between closing stdin and sending SIGTERM is unknown. It doesn't change the design, only how often the
+post in flight is saved before a SIGKILL.
 
 ## 9. Owner decisions and the 3b checkpoint
 
