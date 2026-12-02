@@ -45,8 +45,7 @@ public final class SyncSite {
    * @throws UnknownSite if the site is not configured
    */
   public SyncReport run(SiteId siteId, SyncMode mode) {
-    Site site = siteDirectory.load().find(siteId).orElseThrow(() -> new UnknownSite(siteId));
-    return run(site, mode);
+    return run(siteId, mode, SyncStop.NEVER);
   }
 
   /**
@@ -56,16 +55,18 @@ public final class SyncSite {
    * @throws UnknownSite if the site is not configured
    */
   public SyncReport run(SiteId siteId, SyncMode mode, SyncStop stop) {
-    throw new UnsupportedOperationException("not implemented yet");
+    Site site = siteDirectory.load().find(siteId).orElseThrow(() -> new UnknownSite(siteId));
+    return run(site, mode, stop);
   }
 
   /** Syncs a site taken from an already loaded sites configuration. */
-  SyncReport run(Site site, SyncMode mode) {
+  SyncReport run(Site site, SyncMode mode, SyncStop stop) {
     if (!sitesBeingSynced.add(site.id())) {
       return SyncReport.skipped(site.id(), mode);
     }
     try {
-      return new SyncRun(site, mode, sourceFor(site), posts, checkpoints, events, clock).run();
+      return new SyncRun(site, mode, sourceFor(site), posts, checkpoints, events, clock, stop)
+          .run();
     } finally {
       sitesBeingSynced.remove(site.id());
     }

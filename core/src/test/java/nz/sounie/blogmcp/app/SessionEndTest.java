@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
@@ -78,6 +79,24 @@ class SessionEndTest {
 
     assertThat(waiter.get(TIMEOUT.toSeconds(), TimeUnit.SECONDS))
         .isEqualTo(ExitTrigger.PARENT_GONE);
+  }
+
+  @Test
+  @DisplayName(
+      "AC-APP-60: the end is announced once, with the winning trigger, before the first report"
+          + " returns")
+  void the_end_is_announced_once_by_the_first_reporter() {
+    List<String> announced = new CopyOnWriteArrayList<>();
+    session.whenEnded(
+        trigger -> announced.add(trigger + " on " + Thread.currentThread().getName()));
+
+    session.report(ExitTrigger.SIGNALLED);
+
+    assertThat(announced).containsExactly("SIGNALLED on " + Thread.currentThread().getName());
+
+    session.report(ExitTrigger.INPUT_CLOSED);
+
+    assertThat(announced).hasSize(1);
   }
 
   private static void awaitQuietly(CountDownLatch latch) {

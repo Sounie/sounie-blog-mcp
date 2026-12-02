@@ -3,18 +3,19 @@ package nz.sounie.blogmcp.app;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.time.Duration;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
+import java.util.Objects;
 
-/** Notices stdin reaching end of file (Claude has gone away), so {@code Main} can exit. */
+/**
+ * Watches stdin for the transport (app.md 3.10): end of file (Claude has gone away) reports {@link
+ * ExitTrigger#INPUT_CLOSED}, and a read error reports {@link ExitTrigger#INPUT_FAILED} and is
+ * rethrown unchanged, so the transport sees exactly what it would have seen without the watch.
+ */
 public final class EndOfInputWatch {
 
-  private final CountDownLatch ended = new CountDownLatch(1);
   private final InputStream stream;
 
-  private EndOfInputWatch(InputStream in) {
-    this.stream = new Watched(in);
+  private EndOfInputWatch(InputStream in, SessionEnd session) {
+    this.stream = new Watched(in, session);
   }
 
   /**
@@ -22,12 +23,7 @@ public final class EndOfInputWatch {
    * read error (rethrown unchanged); the transport reads it through {@link #stream()}.
    */
   public static EndOfInputWatch wrap(InputStream in, SessionEnd session) {
-    throw new UnsupportedOperationException("not implemented yet");
-  }
-
-  /** Watches the stream; the transport reads it through {@link #stream()}. */
-  public static EndOfInputWatch wrap(InputStream in) {
-    return new EndOfInputWatch(in);
+    return new EndOfInputWatch(in, session);
   }
 
   /** The watched stream, passing every byte through unchanged. */
@@ -35,36 +31,49 @@ public final class EndOfInputWatch {
     return stream;
   }
 
-  /** Waits up to the timeout for end of input; whether it was reached. */
-  public boolean awaitEnd(Duration timeout) throws InterruptedException {
-    return ended.await(timeout.toNanos(), TimeUnit.NANOSECONDS);
+  /** One read from the underlying stream. */
+  @FunctionalInterface
+  private interface Read {
+    int read() throws IOException;
   }
 
-  /** Waits for end of input, however long it takes. */
-  public void awaitEnd() throws InterruptedException {
-    ended.await();
-  }
+  /** Passes reads through, and reports the end of file or a read error. */
+  private static final class Watched extends FilterInputStream {
 
-  /** Passes reads through, and notes the end of file. */
-  private final class Watched extends FilterInputStream {
+    private final SessionEnd session;
 
-    Watched(InputStream in) {
+    Watched(InputStream in, SessionEnd session) {
       super(in);
+      this.session = session;
     }
 
     @Override
     public int read() throws IOException {
-      return noting(super.read());
+      return watching(super::read);
     }
 
+    /**
+     * A zero-length read reads nothing and answers 0, as {@link InputStream} specifies, so it can
+     * never be mistaken for end of file (some streams answer -1 to it once their data is used up).
+     */
     @Override
     public int read(byte[] buffer, int offset, int length) throws IOException {
-      return noting(super.read(buffer, offset, length));
+      Objects.checkFromIndexSize(offset, length, buffer.length);
+      return length == 0 ? 0 : watching(() -> super.read(buffer, offset, length));
+    }
+
+    private int watching(Read read) throws IOException {
+      try {
+        return noting(read.read());
+      } catch (IOException e) {
+        session.report(ExitTrigger.INPUT_FAILED);
+        throw e;
+      }
     }
 
     private int noting(int result) {
       if (result < 0) {
-        ended.countDown();
+        session.report(ExitTrigger.INPUT_CLOSED);
       }
       return result;
     }

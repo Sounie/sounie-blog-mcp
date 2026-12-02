@@ -47,28 +47,32 @@ public final class SyncAllSites {
    * @return one report per configured site, in configuration order
    */
   public List<SyncReport> run(SyncMode mode) {
-    SitesConfiguration configuration = siteDirectory.load();
-    withdrawRemovedSites(configuration.siteIds());
-    return configuration.sites().stream().map(site -> syncIndependently(site, mode)).toList();
+    return run(mode, SyncStop.NEVER);
   }
 
   /**
    * As {@link #run(SyncMode)}, consulting the stop between units and passing it to each site's sync
-   * (app.md 3.10).
+   * (app.md 3.10). Every configured site still gets a report; a stopped one says {@code STOPPED}.
    */
   public List<SyncReport> run(SyncMode mode, SyncStop stop) {
-    throw new UnsupportedOperationException("not implemented yet");
+    SitesConfiguration configuration = siteDirectory.load();
+    withdrawRemovedSites(configuration.siteIds(), stop);
+    return configuration.sites().stream().map(site -> syncIndependently(site, mode, stop)).toList();
   }
 
-  private void withdrawRemovedSites(Set<SiteId> configured) {
+  private void withdrawRemovedSites(Set<SiteId> configured, SyncStop stop) {
     posts.findSiteIds().stream()
         .filter(siteId -> !configured.contains(siteId))
-        .forEach(this::withdrawRemovedSite);
+        .forEach(siteId -> withdrawRemovedSite(siteId, stop));
   }
 
-  /** AC-CAT-32: every post of a site no longer configured is withdrawn, and its checkpoint goes. */
-  private void withdrawRemovedSite(SiteId siteId) {
+  /**
+   * AC-CAT-32: every post of a site no longer configured is withdrawn, and its checkpoint goes. A
+   * stop leaves the remaining posts for the next run, which finds the site still removed.
+   */
+  private void withdrawRemovedSite(SiteId siteId, SyncStop stop) {
     posts.findIdsBySite(siteId).stream()
+        .takeWhile(postId -> !stop.stopRequested())
         .map(posts::findById)
         .flatMap(Optional::stream)
         .forEach(post -> withdrawals.withdraw(post, WithdrawalReason.SITE_REMOVED));
@@ -76,10 +80,10 @@ public final class SyncAllSites {
   }
 
   /** A failure of one site becomes its report, so the other sites still sync (AC-CAT-26). */
-  private SyncReport syncIndependently(Site site, SyncMode requested) {
+  private SyncReport syncIndependently(Site site, SyncMode requested, SyncStop stop) {
     SyncMode mode = modeFor(site, requested);
     try {
-      return syncSite.run(site, mode);
+      return syncSite.run(site, mode, stop);
     } catch (RuntimeException e) {
       return SyncReport.failed(site.id(), mode, String.valueOf(e.getMessage()));
     }

@@ -29,7 +29,7 @@ public final class ReconcileIndex {
   }
 
   public ReconcileReport run() {
-    return lock.locked(this::reconcile);
+    return run(ReconcileStop.NEVER);
   }
 
   /**
@@ -37,14 +37,18 @@ public final class ReconcileIndex {
    * flight finishes (app.md 3.10).
    */
   public ReconcileReport run(ReconcileStop stop) {
-    throw new UnsupportedOperationException("not implemented yet");
+    return lock.locked(() -> reconcile(stop));
   }
 
-  /** Read the catalog's entries, plan, then apply each decision in turn. */
-  private ReconcileReport reconcile() {
+  /** Read the catalog's entries, plan, then apply each decision in turn until a stop. */
+  private ReconcileReport reconcile(ReconcileStop stop) {
     ReconcilePlan plan =
         ReconcilePlan.between(catalog.currentPosts(), work.index(), work.indexer()::fingerprintOf);
-    List<PostOutcome> results = plan.decisions().stream().map(this::applyIsolated).toList();
+    List<PostOutcome> results =
+        plan.decisions().stream()
+            .takeWhile(decision -> !stop.stopRequested())
+            .map(this::applyIsolated)
+            .toList();
     return ReconcileReport.of(results, plan.orphanRemovalSuppressedBy());
   }
 

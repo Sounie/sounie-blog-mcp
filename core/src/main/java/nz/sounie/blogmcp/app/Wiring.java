@@ -60,8 +60,8 @@ public final class Wiring {
   }
 
   /**
-   * As {@link #assemble(Path, SiteDirectory, Adapters, PrintStream)}, with the job's steps
-   * consulting the app's stop request between units (app.md 3.10).
+   * Assembles everything on the data directory. The job's steps consult the app's stop request
+   * between units (app.md 3.10).
    */
   public static Wiring assemble(
       Path dataDirectory,
@@ -69,11 +69,6 @@ public final class Wiring {
       Adapters adapters,
       PrintStream errors,
       StopRequest stop) {
-    throw new UnsupportedOperationException("not implemented yet");
-  }
-
-  public static Wiring assemble(
-      Path dataDirectory, SiteDirectory sites, Adapters adapters, PrintStream errors) {
     FilePostRepository posts = FilePostRepository.open(dataDirectory, errors);
     FileSyncCheckpointRepository checkpoints =
         FileSyncCheckpointRepository.open(dataDirectory, errors);
@@ -129,9 +124,10 @@ public final class Wiring {
     RunLog log = new RunLog(errors);
     SyncAndReconcile job =
         new SyncAndReconcile(
-            mode -> syncAllSites.run(mode).forEach(log::synced),
-            () -> log.reconciled(reconcile.run()),
+            mode -> syncAllSites.run(mode, stop).forEach(log::synced),
+            () -> log.reconciled(reconcile.run(stop)),
             posts.health().startupSyncMode(),
+            stop,
             errors);
 
     return new Wiring(
@@ -140,6 +136,12 @@ public final class Wiring {
         new GetPost(posts),
         posts.health(),
         job);
+  }
+
+  /** As above, with a job that is never asked to stop. */
+  public static Wiring assemble(
+      Path dataDirectory, SiteDirectory sites, Adapters adapters, PrintStream errors) {
+    return assemble(dataDirectory, sites, adapters, errors, new StopRequest());
   }
 
   public SearchPosts searchPosts() {

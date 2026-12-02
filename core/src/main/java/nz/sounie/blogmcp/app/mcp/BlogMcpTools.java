@@ -66,6 +66,11 @@ public final class BlogMcpTools {
         errors);
   }
 
+  /** Where the tools, and the server they are registered on, write diagnostics. */
+  PrintStream errors() {
+    return errors;
+  }
+
   /** Every tool to register, in order: search, get, and find by image when there is one. */
   public List<SyncToolSpecification> specifications() {
     return Stream.concat(

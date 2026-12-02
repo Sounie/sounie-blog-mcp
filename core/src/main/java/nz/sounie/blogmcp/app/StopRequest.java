@@ -10,13 +10,15 @@ import nz.sounie.blogmcp.search.application.ReconcileStop;
  */
 public final class StopRequest implements SyncStop, ReconcileStop {
 
+  private volatile boolean requested;
+
   /** Requests the stop. */
   public void request() {
-    throw new UnsupportedOperationException("not implemented yet");
+    requested = true;
   }
 
   @Override
   public boolean stopRequested() {
-    throw new UnsupportedOperationException("not implemented yet");
+    return requested;
   }
 }
