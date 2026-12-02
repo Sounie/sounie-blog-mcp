@@ -20,6 +20,7 @@ public final class SyncAndReconcile implements Runnable {
 
   private final StopRequest stop;
   private final PrintStream errors;
+  private final Consumer<Throwable> escalation;
   private final List<Step> scheduledRun;
   private final AtomicReference<List<Step>> nextRun;
 
@@ -44,7 +45,24 @@ public final class SyncAndReconcile implements Runnable {
       SyncMode firstRunMode,
       StopRequest stop,
       PrintStream errors) {
+    this(sync, reconcile, firstRunMode, stop, error -> {}, errors);
+  }
+
+  /**
+   * As above, handing every error a step throws to the error escalation before logging it (app.md
+   * 3.11).
+   *
+   * @param escalation {@code ErrorSeverity.escalationTo(session)} in production
+   */
+  public SyncAndReconcile(
+      Consumer<SyncMode> sync,
+      Runnable reconcile,
+      SyncMode firstRunMode,
+      StopRequest stop,
+      Consumer<Throwable> escalation,
+      PrintStream errors) {
     Objects.requireNonNull(sync, "sync");
+    this.escalation = Objects.requireNonNull(escalation, "escalation");
     Objects.requireNonNull(firstRunMode, "firstRunMode");
     Step reconcileStep = new Step("reconcile", Objects.requireNonNull(reconcile, "reconcile"));
     this.stop = Objects.requireNonNull(stop, "stop");

@@ -6,9 +6,14 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import nz.sounie.blogmcp.catalog.application.SyncMode;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -18,7 +23,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 /**
  * AC-APP-10, AC-APP-50: the startup run reconciles, syncs in the startup mode, then reconciles;
  * every later run syncs INCREMENTAL, then reconciles. Failures are logged and never stop later
- * steps or runs.
+ * steps or runs. AC-APP-71: an {@code Error} is escalated, then contained the same way.
  */
 class SyncAndReconcileTest {
 
@@ -118,6 +123,102 @@ class SyncAndReconcileTest {
         .containsExactly(
             "reconcile", "sync INCREMENTAL", "reconcile", "sync INCREMENTAL", "reconcile");
     assertThat(stderr()).contains("site down");
+  }
+
+  /** What the escalation was handed, and what stderr held at that moment. */
+  private record Escalated(Throwable error, String stderrAtThatMoment) {}
+
+  private SyncAndReconcile jobWithEscalation(
+      Consumer<SyncMode> sync, Consumer<Throwable> escalation) {
+    return new SyncAndReconcile(
+        sync,
+        () -> steps.add("reconcile"),
+        SyncMode.INCREMENTAL,
+        new StopRequest(),
+        escalation,
+        errors);
+  }
+
+  @Test
+  @DisplayName(
+      "AC-APP-71: an Error in the sync step is escalated, then logged, and the reconcile still runs")
+  void an_error_in_a_step_is_escalated_then_logged_and_the_next_step_runs() {
+    List<Escalated> escalated = new CopyOnWriteArrayList<>();
+    NoClassDefFoundError error = new NoClassDefFoundError("x/Y");
+    AtomicBoolean failing = new AtomicBoolean();
+    SyncAndReconcile job =
+        jobWithEscalation(
+            mode -> {
+              steps.add("sync " + mode);
+              if (failing.get()) {
+                throw error;
+              }
+            },
+            thrown -> escalated.add(new Escalated(thrown, stderr())));
+    job.run();
+    failing.set(true);
+
+    assertThatCode(job::run).doesNotThrowAnyException();
+
+    assertThat(steps)
+        .containsExactly(
+            "reconcile", "sync INCREMENTAL", "reconcile", "sync INCREMENTAL", "reconcile");
+    assertThat(stderr().lines())
+        .singleElement()
+        .asString()
+        .contains("sync step failed")
+        .contains("NoClassDefFoundError")
+        .contains("x/Y");
+    assertThat(escalated)
+        .singleElement()
+        .satisfies(
+            e -> {
+              assertThat(e.error()).isSameAs(error);
+              assertThat(e.stderrAtThatMoment()).as("stderr when escalated").isEmpty();
+            });
+  }
+
+  @Test
+  @DisplayName("AC-APP-71: a fatal error in a step ends the session with FATAL_ERROR and is logged")
+  void a_fatal_error_in_a_step_ends_the_session_and_is_logged() throws InterruptedException {
+    SessionEnd session = new SessionEnd();
+    SyncAndReconcile job =
+        jobWithEscalation(
+            mode -> {
+              throw new OutOfMemoryError("simulated");
+            },
+            ErrorSeverity.escalationTo(session));
+
+    assertThatCode(job::run).doesNotThrowAnyException();
+
+    assertThat(SessionEnds.within(Duration.ofSeconds(5), session))
+        .contains(ExitTrigger.FATAL_ERROR);
+    assertThat(stderr()).contains("sync step failed").contains("OutOfMemoryError: simulated");
+  }
+
+  @Test
+  @DisplayName(
+      "AC-APP-71: with the real timer, an Error in a run's sync step does not cancel the schedule")
+  void an_error_in_a_run_does_not_cancel_the_schedule() throws InterruptedException {
+    AtomicInteger syncCalls = new AtomicInteger();
+    CountDownLatch secondSync = new CountDownLatch(2);
+    SyncAndReconcile job =
+        jobWithEscalation(
+            mode -> {
+              secondSync.countDown();
+              if (syncCalls.incrementAndGet() == 1) {
+                throw new NoClassDefFoundError("x/Y");
+              }
+            },
+            error -> {});
+
+    try (ExecutorJobTimer timer = new ExecutorJobTimer()) {
+      timer.runNowThenEvery(Duration.ofMillis(50), job);
+
+      assertThat(secondSync.await(5, TimeUnit.SECONDS))
+          .as("a second run called the sync step again; sync calls: %s", syncCalls)
+          .isTrue();
+    }
   }
 
   @Test
