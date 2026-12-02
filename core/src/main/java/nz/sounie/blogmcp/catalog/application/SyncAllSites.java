@@ -11,6 +11,7 @@ import nz.sounie.blogmcp.catalog.domain.site.SiteId;
 import nz.sounie.blogmcp.catalog.domain.site.SitesConfiguration;
 import nz.sounie.blogmcp.catalog.domain.sync.SyncCheckpointRepository;
 import nz.sounie.blogmcp.shared.event.IntegrationEventPublisher;
+import nz.sounie.blogmcp.shared.job.StopSignal;
 
 /**
  * Syncs every configured site independently. Withdraws the posts of sites no longer configured
@@ -50,6 +51,11 @@ public final class SyncAllSites {
     SitesConfiguration configuration = siteDirectory.load();
     withdrawRemovedSites(configuration.siteIds());
     return configuration.sites().stream().map(site -> syncIndependently(site, mode)).toList();
+  }
+
+  /** As {@link #run(SyncMode)}, consulting the stop signal between units (app.md 3.10). */
+  public List<SyncReport> run(SyncMode mode, StopSignal stop) {
+    throw new UnsupportedOperationException("not implemented yet");
   }
 
   private void withdrawRemovedSites(Set<SiteId> configured) {

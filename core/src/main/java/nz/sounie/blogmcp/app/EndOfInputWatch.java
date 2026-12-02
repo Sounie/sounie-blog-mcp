@@ -17,6 +17,14 @@ public final class EndOfInputWatch {
     this.stream = new Watched(in);
   }
 
+  /**
+   * Watches the stream, reporting {@code INPUT_CLOSED} at end of file and {@code INPUT_FAILED} on a
+   * read error (rethrown unchanged); the transport reads it through {@link #stream()}.
+   */
+  public static EndOfInputWatch wrap(InputStream in, SessionEnd session) {
+    throw new UnsupportedOperationException("not implemented yet");
+  }
+
   /** Watches the stream; the transport reads it through {@link #stream()}. */
   public static EndOfInputWatch wrap(InputStream in) {
     return new EndOfInputWatch(in);

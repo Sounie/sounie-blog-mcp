@@ -8,6 +8,7 @@ import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import nz.sounie.blogmcp.catalog.application.SyncMode;
 import org.junit.jupiter.api.DisplayName;
@@ -82,6 +83,27 @@ class SyncAndReconcileTest {
 
     assertThat(steps).containsExactly("reconcile", "sync INCREMENTAL", "reconcile");
     assertThat(stderr()).contains("index unreadable");
+  }
+
+  @Test
+  @DisplayName("AC-APP-65: a stop requested during the startup reconcile starts no later step")
+  void a_stop_requested_during_a_step_starts_no_later_step() {
+    AtomicBoolean stop = new AtomicBoolean();
+    SyncAndReconcile job =
+        new SyncAndReconcile(
+            mode -> steps.add("sync " + mode),
+            () -> {
+              steps.add("reconcile");
+              stop.set(true);
+            },
+            SyncMode.INCREMENTAL,
+            stop::get,
+            errors);
+
+    job.run();
+
+    assertThat(steps).containsExactly("reconcile");
+    assertThat(stderr()).isEmpty();
   }
 
   @Test

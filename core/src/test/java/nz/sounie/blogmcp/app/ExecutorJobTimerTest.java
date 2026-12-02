@@ -7,10 +7,16 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
-/** AC-APP-10: the production timer runs at once, then with a fixed delay, never overlapping. */
+/**
+ * AC-APP-10: the production timer runs at once, then with a fixed delay, never overlapping.
+ * AC-APP-66: it waits for the running run without interrupting it.
+ */
 class ExecutorJobTimerTest {
 
   private record Run(long startNanos, long endNanos, boolean daemon) {}
@@ -45,6 +51,99 @@ class ExecutorJobTimerTest {
           .isGreaterThanOrEqualTo(delay.toNanos());
     }
     assertThat(runs).allMatch(Run::daemon, "runs on a daemon thread");
+  }
+
+  @Test
+  @DisplayName(
+      "AC-APP-66: awaitStopped waits for the running run without interrupting it, and starts no"
+          + " further run")
+  void awaits_the_running_run_without_interrupting_it() throws InterruptedException {
+    CountDownLatch started = new CountDownLatch(1);
+    AtomicInteger runs = new AtomicInteger();
+    AtomicLong returnedAt = new AtomicLong();
+    AtomicBoolean interrupted = new AtomicBoolean();
+
+    try (ExecutorJobTimer timer = new ExecutorJobTimer()) {
+      timer.runNowThenEvery(
+          Duration.ofMillis(10),
+          () -> {
+            runs.incrementAndGet();
+            started.countDown();
+            try {
+              Thread.sleep(200);
+            } catch (InterruptedException e) {
+              interrupted.set(true);
+            }
+            interrupted.compareAndSet(false, Thread.currentThread().isInterrupted());
+            returnedAt.set(System.nanoTime());
+          });
+      assertThat(started.await(5, TimeUnit.SECONDS)).as("the run started").isTrue();
+
+      JobStop stop = timer.awaitStopped(Duration.ofSeconds(2));
+      long awaitedAt = System.nanoTime();
+
+      assertThat(stop).isEqualTo(JobStop.STOPPED);
+      assertThat(returnedAt.get())
+          .as("the run returned before awaitStopped did")
+          .isPositive()
+          .isLessThanOrEqualTo(awaitedAt);
+      assertThat(interrupted).as("the run's thread was interrupted").isFalse();
+      Thread.sleep(100);
+      assertThat(runs).as("runs started").hasValue(1);
+    }
+  }
+
+  @Test
+  @DisplayName("AC-APP-66: a run that outlives the bound gives STILL_RUNNING once the bound passes")
+  void a_run_that_outlives_the_bound_is_still_running() throws InterruptedException {
+    CountDownLatch started = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    Duration bound = Duration.ofMillis(100);
+
+    try (ExecutorJobTimer timer = new ExecutorJobTimer()) {
+      timer.runNowThenEvery(
+          Duration.ofHours(1),
+          () -> {
+            started.countDown();
+            awaitQuietly(release);
+          });
+      assertThat(started.await(5, TimeUnit.SECONDS)).as("the run started").isTrue();
+      long before = System.nanoTime();
+
+      JobStop stop = timer.awaitStopped(bound);
+
+      assertThat(stop).isEqualTo(JobStop.STILL_RUNNING);
+      assertThat(System.nanoTime() - before).isGreaterThanOrEqualTo(bound.toNanos());
+    } finally {
+      release.countDown();
+    }
+  }
+
+  @Test
+  @DisplayName("AC-APP-66: between runs, awaitStopped gives STOPPED at once")
+  void between_runs_it_is_stopped_at_once() throws InterruptedException {
+    CountDownLatch firstRunDone = new CountDownLatch(1);
+
+    try (ExecutorJobTimer timer = new ExecutorJobTimer()) {
+      timer.runNowThenEvery(Duration.ofHours(1), firstRunDone::countDown);
+      assertThat(firstRunDone.await(5, TimeUnit.SECONDS)).as("the first run").isTrue();
+      long before = System.nanoTime();
+
+      JobStop stop = timer.awaitStopped(Duration.ofSeconds(2));
+
+      assertThat(stop).isEqualTo(JobStop.STOPPED);
+      assertThat(System.nanoTime() - before)
+          .as("returned at once")
+          .isLessThan(Duration.ofSeconds(1).toNanos());
+    }
+  }
+
+  private static void awaitQuietly(CountDownLatch latch) {
+    try {
+      latch.await(10, TimeUnit.SECONDS);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    }
   }
 
   private static void sleep(Duration duration) {

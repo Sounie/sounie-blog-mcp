@@ -181,6 +181,18 @@ class LayeringTest {
           .resideInAnyPackage("nz.sounie.blogmcp.shared.storage..", "java..")
           .allowEmptyShould(true);
 
+  // ADR 0012: the stop contract uses JDK types only (stricter than the `shared` rule: not even
+  // the other `shared` packages).
+  @ArchTest
+  static final ArchRule shared_job_uses_jdk_types_only =
+      classes()
+          .that()
+          .resideInAPackage("nz.sounie.blogmcp.shared.job..")
+          .should()
+          .onlyDependOnClassesThat()
+          .resideInAnyPackage("nz.sounie.blogmcp.shared.job..", "java..")
+          .allowEmptyShould(true);
+
   // ADR 0007: file storage is infrastructure for outbound adapters (and the composition root);
   // the domain and application layers never touch files.
   @ArchTest

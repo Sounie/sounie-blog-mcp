@@ -40,6 +40,19 @@ public final class BlogMcpServer implements AutoCloseable {
             .build());
   }
 
+  /**
+   * As {@link #start(InputStream, OutputStream, String, BlogMcpTools)}, calling {@code
+   * onSessionClosed} when the SDK's stdio session closes, whatever the cause (app.md 3.10).
+   */
+  public static BlogMcpServer start(
+      InputStream in,
+      OutputStream out,
+      String version,
+      BlogMcpTools tools,
+      Runnable onSessionClosed) {
+    throw new UnsupportedOperationException("not implemented yet");
+  }
+
   /** Closes the server gracefully. */
   @Override
   public void close() {

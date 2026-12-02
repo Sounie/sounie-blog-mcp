@@ -9,5 +9,10 @@ public enum SyncOutcome {
   /** No page was handled. */
   FAILED,
   /** A sync for the same site was already running. */
-  SKIPPED
+  SKIPPED,
+  /**
+   * A stop signal ended the sync at a unit boundary before every page was handled; the {@code
+   * PARTIAL} rules apply.
+   */
+  STOPPED
 }

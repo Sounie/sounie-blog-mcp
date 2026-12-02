@@ -4,6 +4,9 @@ import static nz.sounie.blogmcp.search.domain.index.PostToIndexBuilder.aPost;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import nz.sounie.blogmcp.search.adapter.out.FakeEmbedder;
 import nz.sounie.blogmcp.search.domain.index.IndexOutcome;
 import nz.sounie.blogmcp.search.domain.index.PostToIndex;
@@ -11,6 +14,7 @@ import nz.sounie.blogmcp.search.domain.post.PostId;
 import nz.sounie.blogmcp.search.domain.query.SearchResults;
 import nz.sounie.blogmcp.search.domain.reconcile.CatalogEntry;
 import nz.sounie.blogmcp.search.domain.text.Passage;
+import nz.sounie.blogmcp.shared.job.StopSignal;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -61,6 +65,51 @@ class ReconcileIndexTest {
     assertThat(search.embedder.allPassages())
         .extracting(Passage::text)
         .noneMatch(text -> text.startsWith("P three") || text.startsWith("P four"));
+  }
+
+  @Test
+  @DisplayName(
+      "AC-APP-64: a stop during the first post's embedding saves that post, applies no other"
+          + " decision and frees the write lock")
+  void a_stop_during_a_decision_finishes_it_and_applies_no_other() throws Exception {
+    search.catalog.holding(
+        aPost().id("sounie-wp:1").build(),
+        aPost().id("sounie-wp:2").build(),
+        aPost().id("sounie-wp:3").build());
+    AtomicBoolean stop = new AtomicBoolean();
+    search.embedder.beforeEachPassageCall(passages -> stop.set(true));
+
+    ReconcileReport report = search.reconcile.run(stop::get);
+
+    assertThat(search.index.ids()).as("the first post is saved, the others are not").hasSize(1);
+    PostId first = search.index.ids().iterator().next();
+    assertThat(report.outcomes()).isEqualTo(Map.of(first, IndexOutcome.ADDED));
+    assertThat(
+            CompletableFuture.supplyAsync(() -> search.lock.locked(() -> "free"))
+                .get(5, TimeUnit.SECONDS))
+        .as("the index write lock, from another thread")
+        .isEqualTo("free");
+  }
+
+  @Test
+  @DisplayName("AC-APP-64: the next reconcile, never stopped, adds the posts a stopped one left")
+  void the_next_reconcile_adds_what_a_stopped_one_left() {
+    search.catalog.holding(
+        aPost().id("sounie-wp:1").build(),
+        aPost().id("sounie-wp:2").build(),
+        aPost().id("sounie-wp:3").build());
+    AtomicBoolean stop = new AtomicBoolean();
+    search.embedder.beforeEachPassageCall(passages -> stop.set(true));
+    search.reconcile.run(stop::get);
+    PostId first = search.index.ids().iterator().next();
+    search.embedder.beforeEachPassageCall(passages -> {});
+
+    ReconcileReport next = search.reconcile.run(StopSignal.NEVER);
+
+    assertThat(next.count(IndexOutcome.ADDED)).isEqualTo(2);
+    assertThat(next.outcomes()).containsEntry(first, IndexOutcome.UNCHANGED);
+    assertThat(search.index.ids())
+        .containsExactlyInAnyOrder(id("sounie-wp:1"), id("sounie-wp:2"), id("sounie-wp:3"));
   }
 
   @Test

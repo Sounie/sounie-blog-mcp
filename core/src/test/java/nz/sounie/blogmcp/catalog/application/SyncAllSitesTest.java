@@ -6,6 +6,7 @@ import static nz.sounie.blogmcp.catalog.domain.post.PostSnapshotBuilder.aSnapsho
 import static nz.sounie.blogmcp.catalog.domain.site.TestSites.ELEGANT;
 import static nz.sounie.blogmcp.catalog.domain.site.TestSites.ELEGANT_DEFINITION;
 import static nz.sounie.blogmcp.catalog.domain.site.TestSites.ELEGANT_ID;
+import static nz.sounie.blogmcp.catalog.domain.site.TestSites.SOUNIE_WP;
 import static nz.sounie.blogmcp.catalog.domain.site.TestSites.SOUNIE_WP_DEFINITION;
 import static nz.sounie.blogmcp.catalog.domain.site.TestSites.SOUNIE_WP_ID;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -189,5 +190,25 @@ class SyncAllSitesTest {
     assertThat(checkpoints.find(OLD_BLOG_ID)).isEmpty();
     assertThat(posts.findIdsBySite(ELEGANT_ID)).hasSize(1);
     assertThat(reports).extracting(SyncReport::siteId).containsExactly(SOUNIE_WP_ID, ELEGANT_ID);
+  }
+
+  @Test
+  @DisplayName(
+      "AC-APP-63: the stop signal reaches each site's sync and the removed site's withdrawals")
+  void a_requested_stop_reaches_every_site_and_the_removed_site() {
+    posts.save(aSnapshot().on(OLD_BLOG).sourcePostId("1").buildStoredPost());
+    wordPress.willServe(SOUNIE_WP_ID, page(available(SOUNIE_WP, "1")));
+    blogger.willServe(ELEGANT_ID, page(available(ELEGANT, "2")));
+
+    List<SyncReport> reports = syncAllSites().run(SyncMode.INCREMENTAL, () -> true);
+
+    assertThat(reports)
+        .extracting(SyncReport::siteId, SyncReport::outcome)
+        .containsExactly(
+            tuple(SOUNIE_WP_ID, SyncOutcome.STOPPED), tuple(ELEGANT_ID, SyncOutcome.STOPPED));
+    assertThat(wordPress.requests()).isEmpty();
+    assertThat(blogger.requests()).isEmpty();
+    assertThat(posts.findIdsBySite(OLD_BLOG_ID)).as("no removed-site post withdrawn").hasSize(1);
+    assertThat(events.events()).isEmpty();
   }
 }

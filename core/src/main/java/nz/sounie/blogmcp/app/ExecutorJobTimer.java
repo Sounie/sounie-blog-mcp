@@ -17,6 +17,11 @@ public final class ExecutorJobTimer implements JobTimer, AutoCloseable {
     executor.scheduleWithFixedDelay(job, 0, delay.toNanos(), TimeUnit.NANOSECONDS);
   }
 
+  @Override
+  public JobStop awaitStopped(Duration bound) {
+    throw new UnsupportedOperationException("not implemented yet");
+  }
+
   /** Stops scheduling further runs. */
   @Override
   public void close() {
