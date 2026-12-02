@@ -14,7 +14,7 @@ PR updates the status table.
 
 | Phase | Branch | State | Notes |
 |---|---|---|---|
-| 0 Document the lifecycle | `feature/lifecycle-docs` | Planned | Docs only; target lifecycle with dated "current behaviour" notes that phases 1–3 remove |
+| 0 Document the lifecycle | `feature/lifecycle-docs` | In review | Docs only; target lifecycle with dated "current behaviour" notes that phases 1–3 remove |
 | 1 Exit when the client is gone | `feature/server-lifecycle` | Planned | Research done (see phase 1); parent watch included |
 | 2 Contain errors | `feature/contain-errors` | Planned | |
 | 3 Resilient sync HTTP | `feature/sync-http-resilience` | Planned | |
