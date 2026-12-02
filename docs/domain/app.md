@@ -208,6 +208,8 @@ Restarting with the same profile key loads and serves its existing entries immed
 
 ### 3.4 Composition and lifecycle (`app`) (3b)
 
+How the running process starts, runs its job and stops, target and current: [`docs/reference/lifecycle.md`](../reference/lifecycle.md).
+
 `Main.main(args)` is a straight line:
 1. `StdoutGuard.install()` captures the real `System.out` for the transport, and points `System.out` at stderr.
 2. `AppPaths.resolve(environment, userHome)` gives the config file and the data directory, which is created if missing.

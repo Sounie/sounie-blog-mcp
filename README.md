@@ -179,6 +179,7 @@ Use `./gw` instead of `./gradlew`. It is a thin wrapper that also works inside t
 
 - Design decisions: [`docs/adr/`](docs/adr)
 - Domain models, glossaries and acceptance criteria: [`docs/domain/`](docs/domain)
+- Process lifecycle (startup, the background job, threads, shutdown and exit codes): [`docs/reference/lifecycle.md`](docs/reference/lifecycle.md)
 - Contributor and agent rules: [`CLAUDE.md`](CLAUDE.md)
 
 Gradle checks every dependency against `gradle/verification-metadata.xml` (ADR 0008).
