@@ -322,7 +322,9 @@ hand whatever they catch to the **error escalation** before logging it. The esca
 Both paths **escalate before they log**, so a second `OutOfMemoryError` while writing the log line can't
 prevent the exit. Residual risk: if that second error escapes the job's catch, the scheduled task is
 cancelled (`scheduleWithFixedDelay` suppresses later runs once one throws), but the session end is
-already recorded and the process still exits.
+already recorded and the process still exits. The tool path has the same residual risk: a second error
+inside `ToolFailures.unexpected` (printing the stack trace or building the reply) escapes `guard` to the
+SDK, and that call may get no reply, but the session end is already recorded and the process exits with 70.
 
 ## 9. Failure modes
 

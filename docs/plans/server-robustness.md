@@ -16,7 +16,7 @@ PR updates the status table.
 |---|---|---|---|
 | 0 Document the lifecycle | `feature/lifecycle-docs` | Merged (#41) | Docs only; target lifecycle with dated "current behaviour" notes that phases 1–3 remove |
 | 1 Exit when the client is gone | `feature/server-lifecycle` | Merged (#42) | ADR 0012. The per-context stop ports `SyncStop`/`ReconcileStop` are reused by phase 6 |
-| 2 Contain errors | `feature/contain-errors` | In progress | |
+| 2 Contain errors | `feature/contain-errors` | In review | ADR 0013; fatal JVM errors exit with 70 |
 | 3 Resilient sync HTTP | `feature/sync-http-resilience` | Planned | |
 | 4 Short Blogger page | `feature/blogger-short-page` | Planned | |
 | 5 Settle unreachable images | `feature/settle-unreachable-images` | Planned | Minimal |
