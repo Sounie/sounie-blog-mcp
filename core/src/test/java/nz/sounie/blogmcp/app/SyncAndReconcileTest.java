@@ -8,7 +8,6 @@ import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import nz.sounie.blogmcp.catalog.application.SyncMode;
 import org.junit.jupiter.api.DisplayName;
@@ -88,16 +87,16 @@ class SyncAndReconcileTest {
   @Test
   @DisplayName("AC-APP-65: a stop requested during the startup reconcile starts no later step")
   void a_stop_requested_during_a_step_starts_no_later_step() {
-    AtomicBoolean stop = new AtomicBoolean();
+    StopRequest stop = new StopRequest();
     SyncAndReconcile job =
         new SyncAndReconcile(
             mode -> steps.add("sync " + mode),
             () -> {
               steps.add("reconcile");
-              stop.set(true);
+              stop.request();
             },
             SyncMode.INCREMENTAL,
-            stop::get,
+            stop,
             errors);
 
     job.run();

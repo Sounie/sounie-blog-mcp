@@ -10,7 +10,6 @@ import nz.sounie.blogmcp.catalog.domain.site.Site;
 import nz.sounie.blogmcp.catalog.domain.site.SiteId;
 import nz.sounie.blogmcp.catalog.domain.sync.SyncCheckpointRepository;
 import nz.sounie.blogmcp.shared.event.IntegrationEventPublisher;
-import nz.sounie.blogmcp.shared.job.StopSignal;
 
 /**
  * Brings one site's posts up to date with its blog source. Handles one post per transaction,
@@ -56,7 +55,7 @@ public final class SyncSite {
    *
    * @throws UnknownSite if the site is not configured
    */
-  public SyncReport run(SiteId siteId, SyncMode mode, StopSignal stop) {
+  public SyncReport run(SiteId siteId, SyncMode mode, SyncStop stop) {
     throw new UnsupportedOperationException("not implemented yet");
   }
 

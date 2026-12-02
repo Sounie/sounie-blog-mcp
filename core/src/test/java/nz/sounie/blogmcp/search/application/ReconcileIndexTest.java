@@ -14,7 +14,6 @@ import nz.sounie.blogmcp.search.domain.post.PostId;
 import nz.sounie.blogmcp.search.domain.query.SearchResults;
 import nz.sounie.blogmcp.search.domain.reconcile.CatalogEntry;
 import nz.sounie.blogmcp.search.domain.text.Passage;
-import nz.sounie.blogmcp.shared.job.StopSignal;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -104,7 +103,7 @@ class ReconcileIndexTest {
     PostId first = search.index.ids().iterator().next();
     search.embedder.beforeEachPassageCall(passages -> {});
 
-    ReconcileReport next = search.reconcile.run(StopSignal.NEVER);
+    ReconcileReport next = search.reconcile.run(ReconcileStop.NEVER);
 
     assertThat(next.count(IndexOutcome.ADDED)).isEqualTo(2);
     assertThat(next.outcomes()).containsEntry(first, IndexOutcome.UNCHANGED);
