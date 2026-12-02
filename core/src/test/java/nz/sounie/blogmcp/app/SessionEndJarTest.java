@@ -61,22 +61,41 @@ class SessionEndJarTest {
     return command;
   }
 
-  /** A running server and its stderr lines, collected as they arrive. */
-  private record Server(Process process, List<String> stderr) {
+  /**
+   * A running server, the named pipe the test writes its stdin through, and the file its stderr
+   * goes to. Neither is a {@code Process} pipe: on Unix the JDK closes the parent's ends of those
+   * when the child is signalled or exits, which would lose stderr written during shutdown and would
+   * also close stdin, so end of input ({@code INPUT_CLOSED}) would end the session instead.
+   */
+  private record Server(Process process, OutputStream stdin, Path stderrFile)
+      implements AutoCloseable {
     String errors() {
-      return String.join("\n", stderr);
+      return read(stderrFile);
+    }
+
+    @Override
+    public void close() throws IOException {
+      process.destroyForcibly();
+      stdin.close();
     }
   }
 
   /** Starts the jar, sends {@code initialize} and waits for its answer. Stdin stays open. */
   private Server initialisedServer() throws Exception {
-    List<String> command = javaCommand();
-    Process process =
-        ServerProcess.start(
-            command.getFirst(), command.subList(1, command.size()), config(), dir.resolve("data"));
+    Path stderrFile = dir.resolve("server-stderr.txt");
+    Path stdinPipe = namedPipe(dir.resolve("server-stdin"));
+    ProcessBuilder builder =
+        new ProcessBuilder(javaCommand())
+            .redirectInput(stdinPipe.toFile())
+            .redirectError(stderrFile.toFile());
+    builder.environment().putAll(ServerProcess.environment(config(), dir.resolve("data")));
+    builder.environment().remove("JAVA_TOOL_OPTIONS");
+    // Opening either end of a named pipe blocks until the other end is opened too.
+    CompletableFuture<OutputStream> writer = openingForWriting(stdinPipe);
+    Process process = builder.start();
     List<String> stdout = ServerProcess.collectLines(process.getInputStream());
-    Server server = new Server(process, ServerProcess.collectLines(process.getErrorStream()));
-    send(process.getOutputStream(), INITIALIZE + "\n");
+    Server server = new Server(process, writer.get(10, TimeUnit.SECONDS), stderrFile);
+    send(server.stdin(), INITIALIZE + "\n");
     eventually(
         STARTUP,
         "the answer to initialize",
@@ -92,10 +111,9 @@ class SessionEndJarTest {
   @Test
   @DisplayName("AC-APP-59: a bad input line ends the process with status 76")
   void a_bad_input_line_ends_the_process_with_status_76() throws Exception {
-    Server server = initialisedServer();
-    Process process = server.process();
-    try {
-      send(process.getOutputStream(), "\n");
+    try (Server server = initialisedServer()) {
+      Process process = server.process();
+      send(server.stdin(), "\n");
 
       assertThat(process.waitFor(20, TimeUnit.SECONDS))
           .as("exited within 20 s with stdin open; stderr:%n%s", server.errors())
@@ -105,18 +123,15 @@ class SessionEndJarTest {
           Duration.ofSeconds(5),
           "the READER_STOPPED description on stderr",
           () -> server.errors().contains(ExitTrigger.READER_STOPPED.description()));
-    } finally {
-      process.destroyForcibly();
     }
   }
 
   @Test
   @DisplayName("AC-APP-60: SIGTERM runs the shutdown sequence and exits with status 143")
   void sigterm_runs_the_shutdown_sequence_and_exits_with_the_signal_status() throws Exception {
-    Server server = initialisedServer();
-    Process process = server.process();
-    try {
-      process.destroy(); // SIGTERM on macOS and Linux
+    try (Server server = initialisedServer()) {
+      Process process = server.process();
+      process.destroy(); // SIGTERM on macOS and Linux; stdin stays open
 
       assertThat(process.waitFor(20, TimeUnit.SECONDS))
           .as("exited within 20 s; stderr:%n%s", server.errors())
@@ -128,8 +143,6 @@ class SessionEndJarTest {
           Duration.ofSeconds(5),
           "the SIGNALLED description on stderr, showing the sequence ran",
           () -> server.errors().contains(ExitTrigger.SIGNALLED.description()));
-    } finally {
-      process.destroyForcibly();
     }
   }
 
@@ -187,7 +200,12 @@ class SessionEndJarTest {
 
   /** Opening a named pipe blocks until its reader opens it too; bounded here. */
   private static OutputStream openForWriting(Path namedPipe) throws Exception {
-    return withinTenSeconds(() -> Files.newOutputStream(namedPipe));
+    return openingForWriting(namedPipe).get(10, TimeUnit.SECONDS);
+  }
+
+  /** Starts opening the named pipe for writing on a daemon thread. */
+  private static CompletableFuture<OutputStream> openingForWriting(Path namedPipe) {
+    return inBackground(() -> Files.newOutputStream(namedPipe));
   }
 
   private static long readPid(Process shell) throws Exception {
@@ -203,16 +221,19 @@ class SessionEndJarTest {
   }
 
   private static <T> T withinTenSeconds(Blocking<T> call) throws Exception {
+    return inBackground(call).get(10, TimeUnit.SECONDS);
+  }
+
+  private static <T> CompletableFuture<T> inBackground(Blocking<T> call) {
     return CompletableFuture.supplyAsync(
-            () -> {
-              try {
-                return call.get();
-              } catch (IOException e) {
-                throw new UncheckedIOException(e);
-              }
-            },
-            command -> Thread.ofPlatform().daemon().start(command))
-        .get(10, TimeUnit.SECONDS);
+        () -> {
+          try {
+            return call.get();
+          } catch (IOException e) {
+            throw new UncheckedIOException(e);
+          }
+        },
+        command -> Thread.ofPlatform().daemon().start(command));
   }
 
   private static boolean isAlive(long pid) {
