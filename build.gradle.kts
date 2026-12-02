@@ -139,6 +139,7 @@ configure(javaProjects) {
         toolVersion = catalog.versions.spotbugs.get()
         ignoreFailures = false
         includeFilter = rootProject.file("config/spotbugs/security-include.xml")
+        excludeFilter = rootProject.file("config/spotbugs/exclude.xml")
     }
     tasks.named<SpotBugsTask>("spotbugsMain") {
         reports.create("html") {

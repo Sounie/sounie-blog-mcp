@@ -841,7 +841,7 @@ And given the real `ExecutorJobTimer` running that job with a delay of 50 ms, an
 **AC-APP-72: An `Error` in a tool handler still gets a tool-error reply.** (handler-level, real SDK types; a fake query embedder, our port, that throws)
 Given a query embedder that throws `NoClassDefFoundError`,
 When `search_posts` is called,
-Then the result has `isError = true` and the generic message of AC-APP-6, the stack trace goes to stderr, no exception reaches the SDK, and the escalation received the error.
+Then the result has `isError = true` and the generic message for an unexpected failure (`ToolFailures.UNEXPECTED`), the stack trace goes to stderr, no exception reaches the SDK, and the escalation received the error.
 And given an embedder that throws `new OutOfMemoryError("simulated")`, the result is the same tool error, and the escalation received it before the stack trace was written.
 And the next `search_posts` call, with an embedder that answers, is answered normally.
 

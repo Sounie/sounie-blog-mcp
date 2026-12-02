@@ -24,10 +24,9 @@ public enum ExitTrigger {
   SIGNALLED("blog-mcp: signalled to stop; shutting down", exit -> {}),
   /** A fatal JVM error (app.md 3.11, ADR 0013). Status 70 ({@code EX_SOFTWARE}). */
   FATAL_ERROR(
-      "",
-      exit -> {
-        throw new UnsupportedOperationException("not implemented yet");
-      });
+      "blog-mcp: a fatal JVM error (the JVM is broken or out of resources); shutting down with"
+          + " status 70 so the client can restart the server",
+      exitWith(70));
 
   private final String description;
   private final Consumer<ProcessExit> leaving;

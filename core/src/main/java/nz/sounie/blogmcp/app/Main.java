@@ -6,6 +6,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import nz.sounie.blogmcp.app.mcp.BlogMcpServer;
 import nz.sounie.blogmcp.app.mcp.BlogMcpTools;
 import nz.sounie.blogmcp.app.mcp.SiteChoices;
@@ -44,12 +45,23 @@ public final class Main {
     // Written by the reporting thread, so a signal is announced before the hook's sequence runs.
     session.whenEnded(trigger -> System.err.println(trigger.description()));
     StopRequest stop = new StopRequest();
+    // A fatal error in the job or a tool call ends the session with FATAL_ERROR (app.md 3.11).
+    Consumer<Throwable> escalation = ErrorSeverity.escalationTo(session);
     Wiring wiring =
         Wiring.assemble(
-            paths.dataDirectory(), sites, Adapters.production(provider), System.err, stop);
+            paths.dataDirectory(),
+            sites,
+            Adapters.production(provider),
+            System.err,
+            stop,
+            escalation);
     BlogMcpTools textTools =
         new BlogMcpTools(
-            wiring.searchPosts(), wiring.getPost(), siteChoices(configuration), System.err);
+            wiring.searchPosts(),
+            wiring.getPost(),
+            siteChoices(configuration),
+            System.err,
+            escalation);
     // find_posts_like_image only for a provider that can embed images (app.md 3.9).
     BlogMcpTools tools =
         wiring.findPostsLikeImage().map(textTools::withImageSearch).orElse(textTools);

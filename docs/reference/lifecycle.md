@@ -26,7 +26,7 @@ and [`search.md`](../domain/search.md).
 - One background thread runs the **sync-and-reconcile job**: at startup, then with a fixed delay of the
   **sync interval**, and (target) when a search requests a **refresh**.
 - The session ends when the client can no longer be served: stdin closes, the stdin reader stops for any
-  other reason, a signal arrives, the parent process dies, or (phase 2) a **fatal error** leaves the JVM
+  other reason, a signal arrives, the parent process dies, or a **fatal error** leaves the JVM
   unreliable. The server then stops **between units of work**, closes, drains the embedder and exits,
   following the MCP stdio lifecycle.
 
@@ -101,12 +101,13 @@ All on `main`, in order. Step 1 runs in `Main.main`, the rest in `Main.serveUnti
 4. **Create the data directory.** On failure: one message, status 1.
 5. **Discover the provider.** `EmbeddingProviderDiscovery`: exactly one on the classpath, or startup
    fails with status 1 (an uncaught exception, so stderr shows a stack trace).
-6. **Assemble the wiring.** `Main` creates the `SessionEnd`, the `StopRequest` and (phase 2) the
+6. **Assemble the wiring.** `Main` creates the `SessionEnd`, the `StopRequest` and the
    **error escalation** over the session end (`ErrorSeverity.escalationTo(session)`, section 8).
-   `Wiring.assemble` opens the file repositories, which sweep `*.tmp` files and **quarantine** unreadable
+   `Wiring.assemble`, given the stop request and the escalation, opens the file repositories, which sweep `*.tmp` files and **quarantine** unreadable
    files as `*.corrupt` (giving `StorageHealth`). It opens the vector index for the provider's profile, and
    builds the use cases, the event bus with `CatalogEventListener`, and the job, whose steps consult the
-   `StopRequest` and hand any `Error` they contain to the escalation. The tools get the same escalation.
+   `StopRequest` and hand whatever they catch to the escalation. The tools (`BlogMcpTools`, through
+   `ToolFailures`) get the same escalation.
 7. **Register the shutdown hook.** `ShutdownSequence` is built over the stop request, the timer, the
    server's `close` (a no-op until step 8 has started the server) and `ShutdownDrain`; `ShutdownHook` runs
    it on SIGTERM or SIGINT. It is registered **before** the server starts, so a client that signals as
@@ -236,7 +237,7 @@ runs the sequence, even if the JVM halts before `main` wakes.
 | The SDK's session closes for any other reason (`READER_STOPPED`): a bad line (blank, non-JSON, `{"hello":1}`, a batch `[]`), a line over 16 MB, or any other close | `BlogMcpServer` observes the session transport closing through `SessionCloseWatch`, a decorator of the SDK's transport provider that wraps each session transport (the SDK exposes no close callback; proved against the real SDK by AC-APP-58; app.md 3.10). On end of file or a read error, the watched stdin reports first, so the more precise trigger wins. | 76 |
 | SIGTERM or SIGINT (`SIGNALLED`) | The JVM shutdown hook | the JVM's (143 or 130) |
 | The parent process dies, with stdin still open (`PARENT_GONE`) | The parent watch | 0 |
-| A fatal error (a `VirtualMachineError`) in a job step or a tool call (`FATAL_ERROR`, phase 2) | The error escalation (`ErrorSeverity`), fed by `SyncAndReconcile`'s step isolation and by `ToolFailures` (section 8) | 70 |
+| A fatal error (a `VirtualMachineError`) in a job step or a tool call (`FATAL_ERROR`) | The error escalation (`ErrorSeverity`), fed by `SyncAndReconcile`'s step isolation and by `ToolFailures` (section 8) | 70 |
 
 Ending the session on a dead reader is the spec's **server-initiated shutdown** ("The server MAY initiate
 shutdown by closing its output stream to the client and exiting."); the non-zero status lets the client's restart clause apply.
@@ -320,12 +321,8 @@ hand whatever they catch to the **error escalation** before logging it. The esca
 
 Both paths **escalate before they log**, so a second `OutOfMemoryError` while writing the log line can't
 prevent the exit. Residual risk: if that second error escapes the job's catch, the scheduled task is
-cancelled as before phase 2, but the session end is already recorded and the process still exits.
-
-> **Current behaviour (until phase 2):** `SyncAndReconcile.isolated` catches only `RuntimeException`. An
-> `Error` escapes into `scheduleWithFixedDelay`, which silently cancels every later run: no more syncs
-> this session, with no log line. `ToolFailures.guard` also catches only `RuntimeException`, so an `Error`
-> in a tool handler escapes to the SDK and the client may never get a reply.
+cancelled (`scheduleWithFixedDelay` suppresses later runs once one throws), but the session end is
+already recorded and the process still exits.
 
 ## 9. Failure modes
 
@@ -339,10 +336,10 @@ cancelled as before phase 2, but the session end is already recorded and the pro
 | The parent process vanished, stdin still open | The parent watch triggers the shutdown sequence; status 0. | As target. | 1 |
 | The job does not reach a unit boundary within 10 s (e.g. a long model call or a stalled fetch) | One stderr line, then the shutdown continues; nothing half-written. | As target. | 1 |
 | A model call outlasts the 5 s drain | `TIMED_OUT` logged, exit continues; a residual native-crash risk remains. | Same. | none |
-| A contained `Error` (e.g. `LinkageError`) in a job step | Logged; the next step and later runs still happen. | Escapes; the schedule is silently cancelled. | 2 |
-| A fatal error (`VirtualMachineError`) in a job step | Logged; `FATAL_ERROR`, shutdown sequence, status 70; the client restarts the server. | Escapes; the schedule is silently cancelled. | 2 |
-| A contained `Error` in a tool handler | Generic tool-error reply; the next call is answered. | Escapes to the SDK; the client may wait for a reply. | 2 |
-| A fatal error in a tool handler | Generic tool-error reply, then `FATAL_ERROR`, shutdown sequence, status 70. | Escapes to the SDK; the client may wait for a reply. | 2 |
+| A contained `Error` (e.g. `LinkageError`) in a job step | Logged; the next step and later runs still happen. | As target. | 2 |
+| A fatal error (`VirtualMachineError`) in a job step | Logged; `FATAL_ERROR`, shutdown sequence, status 70; the client restarts the server. | As target. | 2 |
+| A contained `Error` in a tool handler | Generic tool-error reply; the next call is answered. | As target. | 2 |
+| A fatal error in a tool handler | Generic tool-error reply, then `FATAL_ERROR`, shutdown sequence, status 70. | As target. | 2 |
 | An HTTP stall while syncing (slow or trickling body) | A per-attempt timeout covers the whole response, body included; caps on response size and page count. | `JsonHttp`'s 30 s request timeout stops once headers arrive; a trickling body can hold the only job thread indefinitely, delaying every later run. | 3 |
 | A transient source failure (timeout, connection reset, 5xx) | Bounded retry with backoff; exhausted retries are `SourceUnavailable`, so the run is `PARTIAL` and nothing is withdrawn. | One attempt; `SourceUnavailable` gives `FAILED` or `PARTIAL`. | 3 |
 | A search waits behind indexing | Waits for at most one model call. | Up to a whole post with in-process `gemma2` (non-fair lock). | 6 |

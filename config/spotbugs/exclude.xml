@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- ADR 0008: each exclusion is the narrowest match, justified, and listed in its PR. -->
+<FindBugsFilter>
+  <!-- justified: ToolFailures.unexpected writes the stack trace of an unexpected tool failure to the
+       server log (stderr), never to the client, which gets only the generic ToolFailures.UNEXPECTED
+       message (app.md AC-APP-6, AC-APP-72). Flagged once phase 2 (ADR 0013) widened the parameter
+       from RuntimeException to Throwable so that an Error is contained too. -->
+  <Match>
+    <Class name="nz.sounie.blogmcp.app.mcp.ToolFailures"/>
+    <Method name="unexpected" params="java.lang.Throwable"/>
+    <Bug pattern="INFORMATION_EXPOSURE_THROUGH_AN_ERROR_MESSAGE"/>
+  </Match>
+</FindBugsFilter>
