@@ -27,6 +27,7 @@ public final class ToolFailures {
   private final Consumer<Throwable> escalation;
   private final List<Rule> rules;
 
+  /** With no escalation: failures are only turned into tool errors (the rule-table tests). */
   public ToolFailures(PrintStream errors) {
     this(errors, error -> {});
   }
@@ -47,32 +48,41 @@ public final class ToolFailures {
             new Rule(EmbedderUnavailable.class, this::modelFailed));
   }
 
-  /** The call's outcome, or the failure it was turned into. Never throws a RuntimeException. */
+  /**
+   * The call's outcome, or the failure it was turned into. Whatever the call throws ({@code
+   * RuntimeException} or {@code Error}) is escalated before anything is logged, then turned into a
+   * tool error, so nothing reaches the SDK (app.md 3.11).
+   */
   public ToolOutcome guard(Supplier<ToolOutcome> call) {
     try {
       return call.get();
-    } catch (RuntimeException e) {
+    } catch (RuntimeException | Error e) {
+      escalation.accept(e);
       return failureFor(e);
     }
   }
 
-  private ToolOutcome failureFor(RuntimeException e) {
+  private ToolOutcome failureFor(Throwable e) {
     return rules.stream()
         .flatMap(rule -> rule.apply(e).stream())
         .findFirst()
         .orElseGet(() -> unexpected(e));
   }
 
-  private static ToolOutcome ownMessage(RuntimeException e) {
+  private static ToolOutcome ownMessage(Throwable e) {
     return new ToolOutcome.Failed(e.getMessage());
   }
 
-  private ToolOutcome modelFailed(RuntimeException e) {
+  private ToolOutcome modelFailed(Throwable e) {
     errors.println("search: the local model failed: " + e.getMessage());
     return new ToolOutcome.Failed(MODEL_FAILED);
   }
 
-  private ToolOutcome unexpected(RuntimeException e) {
+  /**
+   * The stack trace goes to the server log (stderr) only; the client gets the generic {@link
+   * #UNEXPECTED} message (SpotBugs exclusion in {@code config/spotbugs/exclude.xml}).
+   */
+  private ToolOutcome unexpected(Throwable e) {
     errors.println("blog-mcp: a tool call failed unexpectedly");
     e.printStackTrace(errors);
     return new ToolOutcome.Failed(UNEXPECTED);
@@ -80,9 +90,9 @@ public final class ToolFailures {
 
   /** One row of the table: an exception type and the failure it becomes. */
   private record Rule(
-      Class<? extends RuntimeException> type, Function<RuntimeException, ToolOutcome> outcome) {
+      Class<? extends RuntimeException> type, Function<Throwable, ToolOutcome> outcome) {
 
-    Optional<ToolOutcome> apply(RuntimeException e) {
+    Optional<ToolOutcome> apply(Throwable e) {
       return Optional.of(e).filter(type::isInstance).map(outcome);
     }
   }

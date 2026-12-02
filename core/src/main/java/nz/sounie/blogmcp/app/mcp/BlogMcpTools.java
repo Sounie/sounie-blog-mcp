@@ -38,7 +38,10 @@ public final class BlogMcpTools {
   private final ToolFailures failures;
   private final McpJsonMapper mapper = McpJsonDefaults.getMapper();
 
-  /** The text-only tools: {@code search_posts} and {@code get_post}. */
+  /**
+   * The text-only tools: {@code search_posts} and {@code get_post}, with no escalation (tests that
+   * don't exercise the fatal-error policy). Production uses the constructor below.
+   */
   public BlogMcpTools(
       SearchPosts searchPosts, GetPost getPost, SiteChoices sites, PrintStream errors) {
     this(searchPosts, getPost, sites, errors, error -> {});
@@ -71,7 +74,7 @@ public final class BlogMcpTools {
     this.sites = Objects.requireNonNull(sites, "sites");
     this.errors = Objects.requireNonNull(errors, "errors");
     this.escalation = Objects.requireNonNull(escalation, "escalation");
-    this.failures = new ToolFailures(errors);
+    this.failures = new ToolFailures(errors, this.escalation);
   }
 
   /** These tools, plus {@code find_posts_like_image} over the given use case. */

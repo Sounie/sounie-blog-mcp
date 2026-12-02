@@ -10,8 +10,8 @@ import nz.sounie.blogmcp.catalog.application.SyncMode;
 /**
  * One background run of steps, in sequence on one thread (app.md 3.4). The startup run reconciles,
  * syncs in the startup mode, then reconciles; every later (scheduled) run syncs {@code
- * INCREMENTAL}, then reconciles. Each step's failure is caught and logged, and the next step still
- * runs.
+ * INCREMENTAL}, then reconciles. Each step's failure ({@code RuntimeException} or {@code Error}) is
+ * caught, escalated and logged, and the next step still runs (app.md 3.11).
  */
 public final class SyncAndReconcile implements Runnable {
 
@@ -35,7 +35,8 @@ public final class SyncAndReconcile implements Runnable {
   }
 
   /**
-   * As above, consulting the app's stop request between steps (app.md 3.10).
+   * As above, consulting the app's stop request between steps (app.md 3.10), with no escalation:
+   * every error is only logged. Production uses the constructor below.
    *
    * @param stop consulted before each step
    */
@@ -83,11 +84,15 @@ public final class SyncAndReconcile implements Runnable {
         .forEach(this::isolated);
   }
 
-  /** A failing step is logged and never stops the next step or a later run. */
+  /**
+   * A failing step is escalated, then logged, and never stops the next step or a later run (app.md
+   * 3.11). Escalating first means a second error while logging can't prevent a fatal exit.
+   */
   private void isolated(Step step) {
     try {
       step.action().run();
-    } catch (RuntimeException e) {
+    } catch (RuntimeException | Error e) {
+      escalation.accept(e);
       errors.println("blog-mcp: the " + step.name() + " step failed: " + e);
     }
   }

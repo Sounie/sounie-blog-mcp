@@ -8,22 +8,28 @@ import java.util.function.Consumer;
  */
 public enum ErrorSeverity {
   /** The JVM is broken or out of resources: the session ends with {@code FATAL_ERROR}. */
-  FATAL,
+  FATAL(session -> session.report(ExitTrigger.FATAL_ERROR)),
   /** Logged by the containing code; nothing more happens. */
-  CONTAINED;
+  CONTAINED(session -> {});
+
+  private final Consumer<SessionEnd> escalation;
+
+  ErrorSeverity(Consumer<SessionEnd> escalation) {
+    this.escalation = escalation;
+  }
 
   /** The severity of the thrown object, by its own type only. */
   public static ErrorSeverity of(Throwable thrown) {
-    throw new UnsupportedOperationException("not implemented yet");
+    return thrown instanceof VirtualMachineError ? FATAL : CONTAINED;
   }
 
   /** Reports {@code FATAL_ERROR} to the session end for a fatal error; does nothing otherwise. */
   public void escalate(SessionEnd session) {
-    throw new UnsupportedOperationException("not implemented yet");
+    escalation.accept(session);
   }
 
   /** The one error escalation both containing sites use: classify, then escalate. */
   public static Consumer<Throwable> escalationTo(SessionEnd session) {
-    throw new UnsupportedOperationException("not implemented yet");
+    return thrown -> of(thrown).escalate(session);
   }
 }

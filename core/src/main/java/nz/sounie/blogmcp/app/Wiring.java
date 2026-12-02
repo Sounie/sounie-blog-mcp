@@ -3,6 +3,7 @@ package nz.sounie.blogmcp.app;
 import java.io.PrintStream;
 import java.nio.file.Path;
 import java.util.Optional;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import nz.sounie.blogmcp.catalog.adapter.out.FilePostRepository;
 import nz.sounie.blogmcp.catalog.adapter.out.FileSyncCheckpointRepository;
@@ -61,14 +62,18 @@ public final class Wiring {
 
   /**
    * Assembles everything on the data directory. The job's steps consult the app's stop request
-   * between units (app.md 3.10).
+   * between units (app.md 3.10), and hand every error a step throws to the escalation before
+   * logging it (app.md 3.11).
+   *
+   * @param escalation {@code ErrorSeverity.escalationTo(session)} in production
    */
   public static Wiring assemble(
       Path dataDirectory,
       SiteDirectory sites,
       Adapters adapters,
       PrintStream errors,
-      StopRequest stop) {
+      StopRequest stop,
+      Consumer<Throwable> escalation) {
     FilePostRepository posts = FilePostRepository.open(dataDirectory, errors);
     FileSyncCheckpointRepository checkpoints =
         FileSyncCheckpointRepository.open(dataDirectory, errors);
@@ -128,6 +133,7 @@ public final class Wiring {
             () -> log.reconciled(reconcile.run(stop)),
             posts.health().startupSyncMode(),
             stop,
+            escalation,
             errors);
 
     return new Wiring(
@@ -136,6 +142,19 @@ public final class Wiring {
         new GetPost(posts),
         posts.health(),
         job);
+  }
+
+  /**
+   * As above, with no escalation: every error is only logged. For tests (CleanStopTest,
+   * ConcurrentToolCallsTest) that don't exercise the fatal-error policy.
+   */
+  public static Wiring assemble(
+      Path dataDirectory,
+      SiteDirectory sites,
+      Adapters adapters,
+      PrintStream errors,
+      StopRequest stop) {
+    return assemble(dataDirectory, sites, adapters, errors, stop, error -> {});
   }
 
   /** As above, with a job that is never asked to stop. */
