@@ -23,6 +23,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import nz.sounie.blogmcp.catalog.adapter.out.FakeBlogSource;
 import nz.sounie.blogmcp.catalog.adapter.out.FixedSiteDirectory;
 import nz.sounie.blogmcp.catalog.adapter.out.InMemoryPostRepository;
@@ -925,6 +926,72 @@ class SyncSiteTest {
       assertThat(posts.findById(wpId("123")).orElseThrow().images().asList())
           .containsExactly(SWAN, GRAPES);
       assertThat(report.revised()).isEqualTo(1);
+    }
+  }
+
+  // --- stop between units (server robustness phase 1, app.md 3.10) ---------------------------
+
+  @Nested
+  class Stopping {
+
+    private static final Instant T6 = T5.plus(Duration.ofHours(1));
+    private final Instant previousReconcile = NOW.minus(Duration.ofDays(2));
+    private final AtomicBoolean stop = new AtomicBoolean();
+
+    @Test
+    @DisplayName(
+        "AC-APP-63: a stop during an entry saves that post, starts no other, and follows the"
+            + " PARTIAL checkpoint and withdrawal rules")
+    void a_stop_during_an_entry_saves_that_post_and_starts_no_other() {
+      givenStored(wpPost("9", T1));
+      givenCheckpoint(SOUNIE_WP_ID, T1, previousReconcile);
+      wordPress.willServe(
+          SOUNIE_WP_ID,
+          page(available(wpPost("1", T1)), available(wpPost("2", T2)), available(wpPost("3", T3))),
+          page(available(wpPost("4", T4)), available(wpPost("5", T5)), available(wpPost("6", T6))),
+          page(available(wpPost("7", T6))));
+      events.onPublish(
+          event -> {
+            if (event instanceof CatalogPostPublished published
+                && published.postId().equals("sounie-wp:5")) {
+              stop.set(true);
+            }
+          });
+
+      SyncReport report = syncSite.run(SOUNIE_WP_ID, SyncMode.RECONCILE, stop::get);
+
+      assertThat(posts.findIdsBySite(SOUNIE_WP_ID))
+          .as("entry 2 of page 2 saved, entry 3 not touched, no post withdrawn")
+          .containsExactlyInAnyOrder(
+              wpId("1"), wpId("2"), wpId("3"), wpId("4"), wpId("5"), wpId("9"));
+      assertThat(publishedPostIds())
+          .containsExactly(
+              "sounie-wp:1", "sounie-wp:2", "sounie-wp:3", "sounie-wp:4", "sounie-wp:5");
+      assertThat(events.eventsOfType(CatalogPostWithdrawn.class)).isEmpty();
+      assertThat(wordPress.requests())
+          .as("no further page fetched")
+          .extracting(r -> r.cursor().value())
+          .containsExactly(1, 2);
+      assertThat(report.outcome()).isEqualTo(SyncOutcome.STOPPED);
+      assertThat(report.pagesFetched()).isEqualTo(2);
+      assertThat(checkpointOf(SOUNIE_WP_ID)).as("moved through page 1 only").contains(T3);
+      assertThat(lastReconciledAtOf(SOUNIE_WP_ID))
+          .as("markReconciled did not happen")
+          .contains(previousReconcile);
+    }
+
+    @Test
+    @DisplayName("AC-APP-63: a stop requested before the sync starts fetches no page")
+    void a_stop_requested_before_the_sync_fetches_no_page() {
+      wordPress.willServe(SOUNIE_WP_ID, page(available(wpPost("1", T1))));
+      stop.set(true);
+
+      SyncReport report = syncSite.run(SOUNIE_WP_ID, SyncMode.RECONCILE, stop::get);
+
+      assertThat(wordPress.requests()).isEmpty();
+      assertThat(posts.size()).isZero();
+      assertThat(report.outcome()).isEqualTo(SyncOutcome.STOPPED);
+      assertThat(report.pagesFetched()).isZero();
     }
   }
 }

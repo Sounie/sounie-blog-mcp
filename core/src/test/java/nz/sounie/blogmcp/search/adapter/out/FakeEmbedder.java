@@ -5,6 +5,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import nz.sounie.blogmcp.search.application.QueryEmbedder;
 import nz.sounie.blogmcp.search.domain.embedding.EmbedderUnavailable;
@@ -36,6 +37,7 @@ public final class FakeEmbedder implements PassageEmbedder, QueryEmbedder, Image
   private final List<ImagePixels> imageCalls = new CopyOnWriteArrayList<>();
   private final Map<ImagePixels, Embedding> assignedImages = new ConcurrentHashMap<>();
   private volatile Predicate<ImagePixels> imagesFailWhen = pixels -> false;
+  private volatile Consumer<List<Passage>> beforePassages = passages -> {};
 
   public FakeEmbedder() {
     this("fake-model", 384);
@@ -53,6 +55,7 @@ public final class FakeEmbedder implements PassageEmbedder, QueryEmbedder, Image
 
   @Override
   public List<Embedding> embedPassages(List<Passage> passages) {
+    beforePassages.accept(passages);
     passageCalls.add(List.copyOf(passages));
     if (failWhen.test(passages)) {
       throw new EmbedderUnavailable("fake embedder failure");
@@ -141,6 +144,15 @@ public final class FakeEmbedder implements PassageEmbedder, QueryEmbedder, Image
   /** Returns this vector for every query. */
   public FakeEmbedder answerQueriesWith(Embedding embedding) {
     this.assignedQuery = embedding;
+    return this;
+  }
+
+  /**
+   * Runs the action at the start of every {@code embedPassages} call, on the calling thread, e.g.
+   * to request a stop or to block while a post is being embedded.
+   */
+  public FakeEmbedder beforeEachPassageCall(Consumer<List<Passage>> action) {
+    this.beforePassages = action;
     return this;
   }
 

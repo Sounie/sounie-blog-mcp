@@ -6,6 +6,7 @@ import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import nz.sounie.blogmcp.catalog.application.SyncMode;
+import nz.sounie.blogmcp.shared.job.StopSignal;
 
 /**
  * One background run of steps, in sequence on one thread (app.md 3.4). The startup run reconciles,
@@ -39,6 +40,20 @@ public final class SyncAndReconcile implements Runnable {
         new AtomicReference<>(
             List.of(
                 reconcileStep, new Step("sync", () -> sync.accept(firstRunMode)), reconcileStep));
+  }
+
+  /**
+   * As above, consulting the stop signal between steps (app.md 3.10).
+   *
+   * @param stop consulted before each step
+   */
+  public SyncAndReconcile(
+      Consumer<SyncMode> sync,
+      Runnable reconcile,
+      SyncMode firstRunMode,
+      StopSignal stop,
+      PrintStream errors) {
+    throw new UnsupportedOperationException("not implemented yet");
   }
 
   @Override
