@@ -28,6 +28,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import nz.sounie.blogmcp.catalog.application.GetPost;
@@ -38,6 +40,7 @@ import nz.sounie.blogmcp.search.adapter.out.InMemoryImageSource;
 import nz.sounie.blogmcp.search.adapter.out.InMemoryQueryImageSource;
 import nz.sounie.blogmcp.search.adapter.out.InMemoryVectorIndex;
 import nz.sounie.blogmcp.search.application.FindPostsLikeImage;
+import nz.sounie.blogmcp.search.application.QueryEmbedder;
 import nz.sounie.blogmcp.search.application.SearchPosts;
 import nz.sounie.blogmcp.search.domain.embedding.Embedding;
 import nz.sounie.blogmcp.search.domain.embedding.ImagePixels;
@@ -308,6 +311,100 @@ class BlogMcpToolsTest {
 
       embedder.working();
       assertThat(isError(searchPosts(Map.of("query", "gradle")))).isFalse();
+    }
+  }
+
+  /** What the escalation was handed, and what stderr held at that moment. */
+  private record Escalated(Throwable error, String stderrAtThatMoment) {}
+
+  /**
+   * AC-APP-72: an {@code Error} in a handler still gets a tool-error reply. The query embedder is a
+   * fake of our own port that throws until it is told to answer.
+   */
+  @Nested
+  class ErrorsInHandlers {
+
+    private final List<Escalated> escalated = new CopyOnWriteArrayList<>();
+    private volatile QueryEmbedder queryEmbedder = embedder;
+    private final BlogMcpTools guardedTools =
+        new BlogMcpTools(
+            new SearchPosts(index, query -> queryEmbedder.embedQuery(query)),
+            new GetPost(posts),
+            SiteChoices.of(List.of("sounie-wp", "elegant")),
+            new PrintStream(stderr, true, StandardCharsets.UTF_8),
+            thrown -> escalated.add(new Escalated(thrown, stderr())));
+
+    private void embedderThrows(Error error) {
+      queryEmbedder =
+          query -> {
+            throw error;
+          };
+    }
+
+    /** Calls the handler; fails the test if anything reaches the SDK. */
+    private CallToolResult search() {
+      AtomicReference<CallToolResult> result = new AtomicReference<>();
+      Throwable escaped =
+          catchThrowable(
+              () ->
+                  result.set(
+                      guardedTools
+                          .searchPosts()
+                          .callHandler()
+                          .apply(null, request("search_posts", Map.of("query", "gradle")))));
+      assertThat(escaped).as("what reached the SDK").isNull();
+      return result.get();
+    }
+
+    @Test
+    @DisplayName(
+        "AC-APP-72: an Error in search_posts is the generic tool error, its stack trace goes to"
+            + " stderr, and it is escalated")
+    void an_error_is_the_generic_tool_error_and_is_escalated() {
+      NoClassDefFoundError error = new NoClassDefFoundError("x/Y");
+      embedderThrows(error);
+
+      CallToolResult result = search();
+
+      assertThat(isError(result)).isTrue();
+      assertThat(text(result)).isEqualTo(ToolFailures.UNEXPECTED);
+      assertThat(stderr()).contains("NoClassDefFoundError: x/Y").contains("\tat ");
+      assertThat(escalated).extracting(Escalated::error).containsExactly(error);
+    }
+
+    @Test
+    @DisplayName(
+        "AC-APP-72: a fatal error is the same tool error, escalated before its stack trace is"
+            + " written")
+    void a_fatal_error_is_escalated_before_its_stack_trace() {
+      OutOfMemoryError error = new OutOfMemoryError("simulated");
+      embedderThrows(error);
+
+      CallToolResult result = search();
+
+      assertThat(isError(result)).isTrue();
+      assertThat(text(result)).isEqualTo(ToolFailures.UNEXPECTED);
+      assertThat(stderr()).contains("OutOfMemoryError: simulated").contains("\tat ");
+      assertThat(escalated)
+          .singleElement()
+          .satisfies(
+              e -> {
+                assertThat(e.error()).isSameAs(error);
+                assertThat(e.stderrAtThatMoment()).as("stderr when escalated").isEmpty();
+              });
+    }
+
+    @Test
+    @DisplayName("AC-APP-72: after an Error, the next search_posts call is answered normally")
+    void the_next_call_after_an_error_is_answered() {
+      embedderThrows(new NoClassDefFoundError("x/Y"));
+      search();
+
+      queryEmbedder = embedder;
+      CallToolResult next = search();
+
+      assertThat(isError(next)).isFalse();
+      assertThat(structured(next)).containsKey("results");
     }
   }
 

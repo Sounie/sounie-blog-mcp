@@ -8,7 +8,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
-/** AC-APP-55: each exit trigger owns its exit status and its description (ADR 0012). */
+/**
+ * AC-APP-55, AC-APP-70: each exit trigger owns its exit status and its description (ADR 0012, ADR
+ * 0013).
+ */
 class ExitTriggerTest {
 
   private final RecordingProcessExit exit = new RecordingProcessExit();
@@ -31,11 +34,29 @@ class ExitTriggerTest {
   }
 
   @Test
-  @DisplayName("AC-APP-55: each trigger has a distinct, non-blank description")
+  @DisplayName("AC-APP-55, AC-APP-70: each trigger has a distinct, non-blank description")
   void each_trigger_has_a_distinct_non_blank_description() {
     assertThat(Arrays.stream(ExitTrigger.values()).map(ExitTrigger::description))
         .allSatisfy(description -> assertThat(description).isNotBlank())
         .doesNotHaveDuplicates();
+  }
+
+  @Test
+  @DisplayName("AC-APP-70: a fatal error leaves with status 70")
+  void a_fatal_error_leaves_with_status_70() {
+    ExitTrigger.FATAL_ERROR.leave(exit);
+
+    assertThat(exit.statuses()).containsExactly(70);
+  }
+
+  @Test
+  @DisplayName(
+      "AC-APP-70: the fatal-error description says the server is stopping after a fatal error so"
+          + " the client can restart it")
+  void fatal_error_description_says_stopping_after_a_fatal_error_so_the_client_can_restart() {
+    assertThat(ExitTrigger.FATAL_ERROR.description())
+        .containsIgnoringCase("fatal")
+        .containsIgnoringCase("restart");
   }
 
   @Test

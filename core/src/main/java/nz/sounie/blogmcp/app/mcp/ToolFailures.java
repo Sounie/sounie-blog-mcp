@@ -4,6 +4,7 @@ import java.io.PrintStream;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import nz.sounie.blogmcp.catalog.domain.post.InvalidPostReference;
@@ -23,10 +24,20 @@ public final class ToolFailures {
       "The tool failed unexpectedly. The details are in the server log; please try again.";
 
   private final PrintStream errors;
+  private final Consumer<Throwable> escalation;
   private final List<Rule> rules;
 
   public ToolFailures(PrintStream errors) {
+    this(errors, error -> {});
+  }
+
+  /**
+   * As above, handing whatever a call throws to the error escalation before anything is logged
+   * (app.md 3.11).
+   */
+  public ToolFailures(PrintStream errors, Consumer<Throwable> escalation) {
     this.errors = Objects.requireNonNull(errors, "errors");
+    this.escalation = Objects.requireNonNull(escalation, "escalation");
     this.rules =
         List.of(
             new Rule(InvalidToolArgument.class, ToolFailures::ownMessage),

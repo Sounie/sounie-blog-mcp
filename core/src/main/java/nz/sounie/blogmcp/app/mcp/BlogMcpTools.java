@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.stream.Stream;
 import nz.sounie.blogmcp.catalog.application.GetPost;
 import nz.sounie.blogmcp.search.application.FindPostsLikeImage;
@@ -33,13 +34,28 @@ public final class BlogMcpTools {
   private final Optional<FindPostsLikeImage> findPostsLikeImage;
   private final SiteChoices sites;
   private final PrintStream errors;
+  private final Consumer<Throwable> escalation;
   private final ToolFailures failures;
   private final McpJsonMapper mapper = McpJsonDefaults.getMapper();
 
   /** The text-only tools: {@code search_posts} and {@code get_post}. */
   public BlogMcpTools(
       SearchPosts searchPosts, GetPost getPost, SiteChoices sites, PrintStream errors) {
-    this(searchPosts, getPost, Optional.empty(), sites, errors);
+    this(searchPosts, getPost, sites, errors, error -> {});
+  }
+
+  /**
+   * The text-only tools, handing whatever a handler throws to the error escalation (app.md 3.11).
+   *
+   * @param escalation {@code ErrorSeverity.escalationTo(session)} in production
+   */
+  public BlogMcpTools(
+      SearchPosts searchPosts,
+      GetPost getPost,
+      SiteChoices sites,
+      PrintStream errors,
+      Consumer<Throwable> escalation) {
+    this(searchPosts, getPost, Optional.empty(), sites, errors, escalation);
   }
 
   private BlogMcpTools(
@@ -47,12 +63,14 @@ public final class BlogMcpTools {
       GetPost getPost,
       Optional<FindPostsLikeImage> findPostsLikeImage,
       SiteChoices sites,
-      PrintStream errors) {
+      PrintStream errors,
+      Consumer<Throwable> escalation) {
     this.searchPosts = Objects.requireNonNull(searchPosts, "searchPosts");
     this.getPost = Objects.requireNonNull(getPost, "getPost");
     this.findPostsLikeImage = findPostsLikeImage;
     this.sites = Objects.requireNonNull(sites, "sites");
     this.errors = Objects.requireNonNull(errors, "errors");
+    this.escalation = Objects.requireNonNull(escalation, "escalation");
     this.failures = new ToolFailures(errors);
   }
 
@@ -63,7 +81,8 @@ public final class BlogMcpTools {
         getPost,
         Optional.of(Objects.requireNonNull(imageSearch, "imageSearch")),
         sites,
-        errors);
+        errors,
+        escalation);
   }
 
   /** Where the tools, and the server they are registered on, write diagnostics. */

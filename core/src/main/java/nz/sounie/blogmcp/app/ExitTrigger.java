@@ -21,7 +21,13 @@ public enum ExitTrigger {
           + " stop); shutting down with status 76",
       exitWith(76)),
   /** SIGTERM or SIGINT; the JVM is already exiting with its own signal status. */
-  SIGNALLED("blog-mcp: signalled to stop; shutting down", exit -> {});
+  SIGNALLED("blog-mcp: signalled to stop; shutting down", exit -> {}),
+  /** A fatal JVM error (app.md 3.11, ADR 0013). Status 70 ({@code EX_SOFTWARE}). */
+  FATAL_ERROR(
+      "",
+      exit -> {
+        throw new UnsupportedOperationException("not implemented yet");
+      });
 
   private final String description;
   private final Consumer<ProcessExit> leaving;
