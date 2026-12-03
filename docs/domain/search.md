@@ -14,7 +14,7 @@ shutdown (AC-APP-48) and the cut-body fix for `HttpImageSource` followed in #28.
 Searching by image (ADR 0011, phase 4; section 3.8, glossary "Image query" to "Image search",
 AC-SRCH-81 to 85, plus AC-APP-51 to 54 in `docs/domain/app.md`) was **approved by the owner
 on 2026-10-15** and is implemented on `feature/find-posts-like-image`.
-Settling unreachable images (server robustness phase 5; section 3.9, AC-SRCH-87 to 89) is a
+Settling unreachable images (server robustness phase 5; section 3.9, AC-SRCH-87 to 89) was
 **approved by the owner on 2026-12-04** and is implemented on `feature/settle-unreachable-images`.
 Package: `nz.sounie.blogmcp.search`
 Feature tag for acceptance criteria: `SRCH`
@@ -501,8 +501,8 @@ WebP refused), the 10 MiB cap, the timeouts (connect 10 s, response 30 s) and `I
 - **Remote images.** `HttpImageSource` gains `fetchQueryImage(URI)`. It runs the same request path,
   but passes the constant `BlogCategory.PERMIT_ALL` (every `AddressCategory`; the **query address
   rule**) instead of resolving a post host. This uses the existing seam, with no new address
-  machinery and no flag. A host that does not resolve is still `Unavailable`, because the request
-  path resolves it before checking. It writes no stderr line, because the outcome goes back to the
+  machinery and no flag. A host that does not resolve is `Rejected(UNKNOWN_HOST)` (server robustness
+  phase 5, 3.9; before that it was `Unavailable`). It writes no stderr line, because the outcome goes back to the
   caller.
 - **Local images.** `QueryImageLoader.readFile(path)` (`search.adapter.out`, the same package as
   `ImageDecoding`). The path was already checked when the `LocalImage` was created (below), so this
@@ -577,7 +577,7 @@ encoder (about 195 MB), so it takes a few seconds longer.
 | `TOO_SMALL` | it is smaller than 64 pixels on a side |
 | `UNKNOWN_HOST` | (phase 5) its host name does not resolve |
 
-### 3.9 Settling unreachable images (server robustness phase 5; draft)
+### 3.9 Settling unreachable images (server robustness phase 5)
 
 Review finding search 1: a post image that can never be fetched or embedded, but is classed as
 `Pending`, keeps its post stale for good. Every reconcile then re-embeds the post's text and
@@ -1546,7 +1546,7 @@ And given two query threads that both reach the waiting state, one after the oth
 And given a gate held by a blocked query Q1, with the indexing thread already waiting and then a query Q2 waiting after it, releasing Q1 serves the indexing call before Q2 (first come, first served, so indexing is never starved).
 And the AC-APP-48 behaviour is unchanged on the fair gate: after `shutDown`, a call that was waiting throws `EmbedderUnavailable` without running its function, and `shutDown` returns `DRAINED` once the running call returns.
 
-### Settling unreachable images (server robustness phase 5; draft)
+### Settling unreachable images (server robustness phase 5)
 
 Where the tests live:
 - **Adapter**: AC-SRCH-87 and 88 against WireMock over https with the `FixedHostResolver` seam (our
@@ -1749,17 +1749,17 @@ Owner decisions on the phase 4 questions (all resolved 2026-10-15, owner):
   cap), copied into `core/src/test/resources`. It carries camera EXIF/XMP metadata but no location.
   No derived variant is used.
 
-Settling unreachable images (server robustness phase 5, 3.9, AC-SRCH-87 to 89; draft). Open
-questions for the owner, each with the recommendation:
-- **Q-SR5 1: settle an unresolvable image host only while the post's host resolves?**
-  Recommended: yes. The JDK documents no way to tell a name that does not exist from a DNS outage,
+Settling unreachable images (server robustness phase 5, 3.9, AC-SRCH-87 to 89). Owner decisions (all
+resolved 2026-12-04, owner: approved as recommended):
+- **Q-SR5 1 (resolved): settle an unresolvable image host only while the post's host resolves?**
+  Yes. The JDK documents no way to tell a name that does not exist from a DNS outage,
   and the post host, already resolved first, keeps an offline run from settling images. A partial
   outage can still settle an image until the post changes.
-- **Q-SR5 2: `ImageTooLargeToResize` needs no code change?** Recommended: yes. The decoder's 64 px
+- **Q-SR5 2 (resolved): `ImageTooLargeToResize` needs no code change?** Yes. The decoder's 64 px
   floor and 16-megapixel cap make it unreachable (3.9), and AC-SRCH-89 pins that. The alternative, a
   new "image not embeddable" exception on the `ImageEmbedder` port mapped to `Skipped`, would change
   the port, the provider and `FindPostsLikeImage` for a case that cannot occur.
-- **Q-SR5 3: query images also get `ImageRefused(UNKNOWN_HOST)`?** Recommended: yes. They share the
+- **Q-SR5 3 (resolved): query images also get `ImageRefused(UNKNOWN_HOST)`?** Yes. They share the
   request path, the server never retries a query, and the message ("its host name does not resolve")
   is clearer than the exception text it replaces.
 
