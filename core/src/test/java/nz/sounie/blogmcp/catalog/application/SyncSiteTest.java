@@ -24,6 +24,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.IntStream;
 import nz.sounie.blogmcp.catalog.adapter.out.FakeBlogSource;
 import nz.sounie.blogmcp.catalog.adapter.out.FixedSiteDirectory;
 import nz.sounie.blogmcp.catalog.adapter.out.InMemoryPostRepository;
@@ -992,6 +993,78 @@ class SyncSiteTest {
       assertThat(posts.size()).isZero();
       assertThat(report.outcome()).isEqualTo(SyncOutcome.STOPPED);
       assertThat(report.pagesFetched()).isZero();
+    }
+
+    @Test
+    @DisplayName("AC-CAT-50: the sync passes its own stop to every page fetch")
+    void passes_its_own_stop_to_the_source() {
+      wordPress.willServe(
+          SOUNIE_WP_ID, page(available(wpPost("1", T1))), page(available(wpPost("2", T2))));
+      SyncStop runStop = stop::get;
+
+      syncSite.run(SOUNIE_WP_ID, SyncMode.INCREMENTAL, runStop);
+
+      assertThat(wordPress.requests())
+          .hasSize(2)
+          .allSatisfy(request -> assertThat(request.stop()).isSameAs(runStop));
+    }
+  }
+
+  // --- page limit (server robustness phase 3, catalog.md 3.7) ---------------------------------
+
+  @Nested
+  class PageLimitPerSync {
+
+    private final Instant previousReconcile = NOW.minus(Duration.ofDays(2));
+
+    /** Page {@code n} holds post {@code 100 + n}, changed {@code n} minutes after T1. */
+    private FakeBlogSource.Step[] pagesOfOnePost(int pages) {
+      return IntStream.rangeClosed(1, pages)
+          .mapToObj(n -> page(available(wpPost(String.valueOf(100 + n), updatedAtOfPage(n)))))
+          .toArray(FakeBlogSource.Step[]::new);
+    }
+
+    private Instant updatedAtOfPage(int n) {
+      return T1.plus(Duration.ofMinutes(n));
+    }
+
+    @Test
+    @DisplayName(
+        "AC-CAT-49: a source that always has a next page is read for 50 pages and ends PARTIAL,"
+            + " withdrawing nothing")
+    void stops_at_the_page_limit_as_partial() {
+      givenStored(wpPost("1", T1));
+      givenCheckpoint(SOUNIE_WP_ID, T1, previousReconcile);
+      wordPress.willServe(SOUNIE_WP_ID, pagesOfOnePost(60));
+
+      SyncReport report = syncSite.run(SOUNIE_WP_ID, SyncMode.RECONCILE);
+
+      assertThat(wordPress.requests())
+          .as("pages 1 to 50, and no 51st")
+          .extracting(r -> r.cursor().value())
+          .containsExactlyElementsOf(IntStream.rangeClosed(1, 50).boxed().toList());
+      assertThat(report.pagesFetched()).isEqualTo(50);
+      assertThat(report.published()).isEqualTo(50);
+      assertThat(report.outcome()).isEqualTo(SyncOutcome.PARTIAL);
+      assertThat(report.error())
+          .hasValueSatisfying(error -> assertThat(error).contains("page limit of 50 pages"));
+      assertThat(posts.findById(wpId("1"))).as("sounie-wp:1 not withdrawn").isPresent();
+      assertThat(events.eventsOfType(CatalogPostWithdrawn.class)).isEmpty();
+      assertThat(lastReconciledAtOf(SOUNIE_WP_ID)).contains(previousReconcile);
+      assertThat(checkpointOf(SOUNIE_WP_ID)).contains(updatedAtOfPage(50));
+    }
+
+    @Test
+    @DisplayName("AC-CAT-49: a source of exactly 50 pages completes (boundary)")
+    void a_source_of_exactly_fifty_pages_completes() {
+      givenCheckpoint(SOUNIE_WP_ID, T1, previousReconcile);
+      wordPress.willServe(SOUNIE_WP_ID, pagesOfOnePost(50));
+
+      SyncReport report = syncSite.run(SOUNIE_WP_ID, SyncMode.RECONCILE);
+
+      assertThat(report.outcome()).isEqualTo(SyncOutcome.COMPLETED);
+      assertThat(report.pagesFetched()).isEqualTo(50);
+      assertThat(wordPress.requests()).hasSize(50);
     }
   }
 }

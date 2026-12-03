@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.function.Function;
 import nz.sounie.blogmcp.catalog.application.BlogSource;
+import nz.sounie.blogmcp.catalog.application.SyncStop;
 import nz.sounie.blogmcp.catalog.domain.site.Site;
 import nz.sounie.blogmcp.catalog.domain.sync.ChangeOrder;
 import nz.sounie.blogmcp.catalog.domain.sync.PageCursor;
@@ -42,7 +43,12 @@ public final class BloggerSource implements BlogSource {
    *     stub server in tests)
    */
   public BloggerSource(HttpClient httpClient, HtmlToText htmlToText, Function<Site, URI> apiBase) {
-    this.http = new JsonHttp(httpClient);
+    this(new JsonHttp(httpClient), htmlToText, apiBase);
+  }
+
+  /** Tests supply a {@link JsonHttp} with short limits and a recording pause. */
+  BloggerSource(JsonHttp http, HtmlToText htmlToText, Function<Site, URI> apiBase) {
+    this.http = http;
     this.htmlToText = htmlToText;
     this.apiBase = apiBase;
   }
@@ -53,7 +59,8 @@ public final class BloggerSource implements BlogSource {
   }
 
   @Override
-  public SourcePage fetch(Site site, Optional<Instant> changedSince, PageCursor cursor) {
+  public SourcePage fetch(
+      Site site, Optional<Instant> changedSince, PageCursor cursor, SyncStop stop) {
     Map<String, String> query = new LinkedHashMap<>();
     query.put("alt", "json");
     query.put("max-results", String.valueOf(MAX_RESULTS));
@@ -62,7 +69,7 @@ public final class BloggerSource implements BlogSource {
     changedSince.ifPresent(
         since -> query.put("updated-min", DateTimeFormatter.ISO_INSTANT.format(since)));
 
-    JsonNode feed = feedOf(http.get(apiBase.apply(site), FEED, query).body());
+    JsonNode feed = feedOf(http.get(apiBase.apply(site), FEED, query, stop).body());
     List<JsonNode> entries = feed.path("entry").values().stream().toList();
     BloggerEntryMapper mapper = new BloggerEntryMapper(site, htmlToText);
     PagingRule paging =

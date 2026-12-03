@@ -103,7 +103,7 @@ final class SyncRun {
         .takeWhile(Optional::isPresent)
         .map(Optional::get)
         .takeWhile(cursor -> !stop.stopRequested())
-        .forEach(cursor -> handlePage(source.fetch(site, changedSince, cursor)));
+        .forEach(cursor -> handlePage(source.fetch(site, changedSince, cursor, SyncStop.NEVER)));
   }
 
   /**

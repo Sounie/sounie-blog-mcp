@@ -11,6 +11,7 @@ import java.util.Optional;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import nz.sounie.blogmcp.catalog.application.BlogSource;
+import nz.sounie.blogmcp.catalog.application.SyncStop;
 import nz.sounie.blogmcp.catalog.domain.site.Site;
 import nz.sounie.blogmcp.catalog.domain.sync.PageCursor;
 import nz.sounie.blogmcp.catalog.domain.sync.SourceEntry;
@@ -104,7 +105,7 @@ final class Fixtures {
     List<SourceEntry> entries = new ArrayList<>();
     Optional<PageCursor> cursor = Optional.of(PageCursor.first());
     for (int pages = 0; cursor.isPresent() && pages < 10; pages++) {
-      SourcePage page = source.fetch(site, changedSince, cursor.get());
+      SourcePage page = source.fetch(site, changedSince, cursor.get(), SyncStop.NEVER);
       entries.addAll(page.entries());
       cursor = page.next();
     }

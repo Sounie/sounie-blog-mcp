@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Map;
 import java.util.stream.Collectors;
+import nz.sounie.blogmcp.catalog.application.SyncStop;
 import nz.sounie.blogmcp.catalog.domain.sync.SourceUnavailable;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -34,7 +35,13 @@ final class JsonHttp {
   private final HttpClient httpClient;
   private final ObjectMapper json = JsonMapper.builder().build();
 
+  /** The production limits, retry policy and pause. */
   JsonHttp(HttpClient httpClient) {
+    this(httpClient, HttpLimits.SYNC, RetryPolicy.SYNC, Pause.SLEEP);
+  }
+
+  /** Tests pass short limits and a recording pause (catalog.md 3.7). */
+  JsonHttp(HttpClient httpClient, HttpLimits limits, RetryPolicy retry, Pause pause) {
     this.httpClient = httpClient;
   }
 
@@ -50,8 +57,9 @@ final class JsonHttp {
    * @param base the API base, e.g. the site's base URL
    * @param path path below the base, starting with {@code /}
    * @param query query parameters in order; values are URL-encoded
+   * @param stop the sync's stop, consulted before every attempt and every pause
    */
-  Response get(URI base, String path, Map<String, String> query) {
+  Response get(URI base, String path, Map<String, String> query, SyncStop stop) {
     URI uri = URI.create(withoutTrailingSlash(base.toString()) + path + "?" + encode(query));
     HttpRequest request =
         HttpRequest.newBuilder(uri)
