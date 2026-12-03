@@ -56,9 +56,9 @@ post's text, so a text query can find a post by what its pictures show. A post s
 - An image may come from any host, but its addresses must suit the blog's own host: a blog on a public
   address can only load images from public addresses. A blog on a private network can also load images
   from that network.
-- An image that fails for a temporary reason, such as a timeout or a server error, is retried at the next
-  reconcile. One that can never be indexed, such as a 404 or an unsupported format, is not retried until
-  the post changes.
+- An image that fails for a temporary reason, such as a timeout, a server error or the blog's own host
+  not resolving, is retried at the next reconcile. One that can never be indexed, such as a 404, an
+  unsupported format or an image host that no longer exists, is not retried until the post changes.
 
 The `gemma2` jar also offers `find_posts_like_image`, which searches with an image instead of text:
 - A local file is checked before anything else runs: it must be an absolute path to a readable

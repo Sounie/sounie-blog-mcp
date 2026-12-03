@@ -15,7 +15,7 @@ Searching by image (ADR 0011, phase 4; section 3.8, glossary "Image query" to "I
 AC-SRCH-81 to 85, plus AC-APP-51 to 54 in `docs/domain/app.md`) was **approved by the owner
 on 2026-10-15** and is implemented on `feature/find-posts-like-image`.
 Settling unreachable images (server robustness phase 5; section 3.9, AC-SRCH-87 to 89) is a
-**draft awaiting owner approval** on `feature/settle-unreachable-images`.
+**approved by the owner on 2026-12-04** and is implemented on `feature/settle-unreachable-images`.
 Package: `nz.sounie.blogmcp.search`
 Feature tag for acceptance criteria: `SRCH`
 

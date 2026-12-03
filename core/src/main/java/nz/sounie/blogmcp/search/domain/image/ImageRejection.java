@@ -28,8 +28,7 @@ public enum ImageRejection {
    * The host of the image URL, or of a redirect target, does not resolve, while the post's own host
    * does (search.md 3.9).
    */
-  // red step: explanation left blank for the implementer (AC-SRCH-88)
-  UNKNOWN_HOST("");
+  UNKNOWN_HOST("its host name does not resolve");
 
   private final String explanation;
 
