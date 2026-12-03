@@ -14,6 +14,8 @@ shutdown (AC-APP-48) and the cut-body fix for `HttpImageSource` followed in #28.
 Searching by image (ADR 0011, phase 4; section 3.8, glossary "Image query" to "Image search",
 AC-SRCH-81 to 85, plus AC-APP-51 to 54 in `docs/domain/app.md`) was **approved by the owner
 on 2026-10-15** and is implemented on `feature/find-posts-like-image`.
+Settling unreachable images (server robustness phase 5; section 3.9, AC-SRCH-87 to 89) is a
+**draft awaiting owner approval** on `feature/settle-unreachable-images`.
 Package: `nz.sounie.blogmcp.search`
 Feature tag for acceptance criteria: `SRCH`
 
@@ -92,15 +94,16 @@ posts only through the published language in `nz.sounie.blogmcp.shared` (ADR 000
 | Image description | (phase 3) The text that stands for an image in results: its alt text if not blank, else its caption if not blank, else `Image: <url>`. Whitespace-normalised like a chunk. It is never blank. It is **not** embedded: the image is embedded from its pixels alone. | `PostImage.description()` |
 | Image source | (phase 3) Domain port that fetches one post image's pixels, given the image URL and the post's canonical URL (whose host decides the **blog category**). It never throws for an expected outcome; it returns an **image fetch**. The domain knows nothing about addresses; that is the adapter's concern. | `ImageSource.fetch(URI imageUrl, URI postUrl)` (`search.domain.image`), `HttpImageSource` (`search.adapter.out`) |
 | Image fetch | (phase 3) The outcome of fetching one image. One of three variants:<br>• **fetched**: the decoded image pixels;<br>• **rejected**: the image itself can never be indexed (an **image rejection** reason), so retrying is pointless;<br>• **unavailable**: a transient failure (timeout, connection error, server error), so it is worth retrying.<br>(phase 4) It is also the outcome of loading a **query image**, from a file or a URL. A query is never retried by the server: the caller sees the reason and may try again. | `ImageFetch` (sealed: `Fetched(ImagePixels)`, `Rejected(ImageRejection)`, `Unavailable(String detail)`) |
-| Image rejection | (phase 3) Why an image can never be used: `NOT_HTTPS` (the URL, or a redirect target, is not `https`), `ADDRESS_NOT_PERMITTED` (an address of the image host, or of a redirect target, is outside what the blog category, or for a query the **query address rule**, permits), `TOO_MANY_REDIRECTS`, `HTTP_STATUS` (a 4xx other than 408 and 429), `TOO_LARGE` (over 10 MiB, or over the image-pixels cap), `UNSUPPORTED_TYPE` (not JPEG, PNG or GIF, including WebP), `UNDECODABLE`, `TOO_SMALL` (a decoded side under 64 px). (phase 4) Each reason owns a one-line **explanation** for the person searching (3.8). | `ImageRejection` (enum, `search.domain.image`), `ImageRejection.explanation()` |
-| Settled image | (phase 3) A post image whose fate is final for this content: it was either embedded or rejected. Only settled images go into the stored fingerprint. | `ImageAttempt` (`Indexed`, `Skipped`) |
+| Image rejection | (phase 3) Why an image can never be used: `NOT_HTTPS` (the URL, or a redirect target, is not `https`), `ADDRESS_NOT_PERMITTED` (an address of the image host, or of a redirect target, is outside what the blog category, or for a query the **query address rule**, permits), `TOO_MANY_REDIRECTS`, `HTTP_STATUS` (a 4xx other than 408 and 429), `TOO_LARGE` (over 10 MiB, or over the image-pixels cap), `UNSUPPORTED_TYPE` (not JPEG, PNG or GIF, including WebP), `UNDECODABLE`, `TOO_SMALL` (a decoded side under 64 px). (phase 4) Each reason owns a one-line **explanation** for the person searching (3.8). (Server robustness phase 5:) `UNKNOWN_HOST`: the host of the image URL, or of a redirect target, does not resolve (an **unresolvable image host**, 3.9). | `ImageRejection` (enum, `search.domain.image`), `ImageRejection.explanation()` |
+| Settled image | (phase 3) A post image whose fate is final for this content: it was either embedded or rejected. Only settled images go into the stored fingerprint. (Server robustness phase 5:) an image on an **unresolvable image host** is rejected, so it is settled. | `ImageAttempt` (`Indexed`, `Skipped`) |
 | Pending image | (phase 3) A post image that was unavailable, or whose embedding failed. It is not recorded and not settled, so the stored fingerprint differs from the current one and the next upsert of the post (the next reconcile at the latest) re-embeds the post and tries again. | `ImageAttempt.Pending` |
+| Unresolvable image host | (Server robustness phase 5) The host of a post image's URL, or of one of its redirect targets, does not resolve, **while the post's own host does**. It is `Rejected(UNKNOWN_HOST)`, so the image is settled and not fetched again until the post changes. If the post's own host does not resolve either, the cause is taken to be the network, not the image, and the fetch stays `Unavailable` (3.9). | `HttpImageSource` (the image-host address check), `ImageRejection.UNKNOWN_HOST` |
 | Image indexing | (phase 3) The strategy, chosen once at composition, for a post's images: **text-only** (no fetching, recipe and fingerprint exactly as before phase 3) when the provider has no image embedder, or **with images** (fetch, embed, recipe part `images-v1`) when it has one. Nothing else asks which one it is. | `ImageIndexing` (sealed: `TextOnly`, `WithImages(ImageSource, ImageEmbedder)`, `search.domain.index`) |
 | Indexed image | (phase 3) One embedded post image: its **image index** (its zero-based position in the post's images, so skipped images leave gaps), URL, image description and embedding. | `IndexedImage` (`search.domain.index`) |
 | Index entry | (phase 3) Either an indexed chunk or an indexed image: anything a query is scored against. | `IndexEntry` (sealed: `IndexedChunk`, `IndexedImage`) |
 | Image host allow-list | Not used (owner decision, 2026-10-14): blogs may serve images from arbitrary domains of their own, so post images may come from **any** `https` host. The blog category, the redirect limit and the size, type and pixel limits are what protect the fetch. | (none) |
 | Address category | (phase 3) Where an address lives, recognised by a rule table that also handles IPv4-mapped IPv6 forms:<br>• `PUBLIC`: every address not in the categories below;<br>• `PRIVATE_NETWORK`: 10/8, 172.16/12, 192.168/16, 100.64/10 (CGNAT, e.g. Tailscale) and `fc00::/7`;<br>• `LOOPBACK`: 127/8 and `::1`;<br>• `NON_ROUTABLE`: link-local 169.254/16 (cloud metadata) and `fe80::/10`, any-local, and multicast.<br>Each category owns `permits(AddressCategory)`, which says which image addresses a blog in that category may use: `PUBLIC` permits `PUBLIC`; `PRIVATE_NETWORK` permits `PUBLIC` and `PRIVATE_NETWORK`; `LOOPBACK` permits `PUBLIC`, `PRIVATE_NETWORK` and `LOOPBACK`; `NON_ROUTABLE` permits `PUBLIC` and `NON_ROUTABLE`. Only a `NON_ROUTABLE` blog permits `NON_ROUTABLE` images, so a link-local, any-local or multicast image address is fetched only for a blog whose own host is in that same category (owner decision, 2026-10-14). | `AddressCategory` (enum, `search.adapter.out`, package-private), `AddressCategory.of(InetAddress)` |
-| Blog category | (phase 3) The address category of the host of the post's canonical URL, resolved at fetch time. If that host has several addresses, it is the category among them that permits the least, so a host with any public address counts as `PUBLIC`. (`PRIVATE_NETWORK` and `NON_ROUTABLE` permit sets that neither contains the other; a host with addresses in both permits only what both permit, i.e. `PUBLIC`.) Every resolved address of the image host, and of each redirect target, must be permitted by it. A post host that does not resolve makes the fetch `Unavailable`. No site configuration flows into search. | `HttpImageSource` (using `AddressCategory`) |
+| Blog category | (phase 3) The address category of the host of the post's canonical URL, resolved at fetch time. If that host has several addresses, it is the category among them that permits the least, so a host with any public address counts as `PUBLIC`. (`PRIVATE_NETWORK` and `NON_ROUTABLE` permit sets that neither contains the other; a host with addresses in both permits only what both permit, i.e. `PUBLIC`.) Every resolved address of the image host, and of each redirect target, must be permitted by it. A post host that does not resolve makes the fetch `Unavailable` (it is resolved before the image host, so from phase 5 it also stands for "the network is down": 3.9). No site configuration flows into search. | `HttpImageSource` (using `AddressCategory`) |
 | Image query | (phase 4) The image a person searches with: a **local image** or a **remote image**, parsed from one piece of text. Trimmed text that starts with a scheme and `://` (`^[A-Za-z][A-Za-z0-9+.-]*://`, the same test catalog's `PostReference` uses) is a URL, and anything else is a path. Each variant knows how to load itself from a **query image source**, so no caller asks which one it has. | `ImageQuery` (sealed: `LocalImage`, `RemoteImage`; `ImageQuery.parse(String)`, `loadFrom(QueryImageSource)`; `search.domain.image`) |
 | Local image | (phase 4) An absolute file path whose file name ends in `.jpg`, `.jpeg`, `.png` or `.gif` (any case), naming a readable regular file (links followed) of at most 10 MiB. There is no `~` expansion. All of this is checked when the local image is created, before any model is touched (owner decision Q-IMG 13). It is decoded like a post image. | `ImageQuery.LocalImage(Path)` |
 | Remote image | (phase 4) An absolute `https` URL with a host. Its path needs no extension, because the content type decides. While the server is stdio-only, it may resolve to any address (the **query address rule**). | `ImageQuery.RemoteImage(URI)` |
@@ -265,7 +268,7 @@ approximate-nearest-neighbour structure is needed (ADR 0005).
 | Whether a provider can embed images | Each `EmbeddingProvider` implementation's `imageEmbedder()` (abstract in the SPI, no default) | Callers use `Optional.map`, never a provider-name check. |
 | Target size, patch grid and image token count (provider-internal) | `TargetSize.of(width, height)` and `PatchGrid` | Pure arithmetic; tested without the model (AC-SRCH-56, 57). |
 | Resampling (provider-internal) | `PilBicubicResize` | AC-SRCH-58; PIL parity checked within tolerance by AC-SRCH-61, and by cosine in AC-SRCH-62. |
-| Resize intermediate within 48 MiB (provider-internal) | `IntermediateSize` compact constructor (target width × source height × 3, in `long`) | It throws `ImageTooLargeToResize`, which `Gemma2OnnxEmbedder` reports as `EmbedderUnavailable` (AC-SRCH-65). |
+| Resize intermediate within 48 MiB (provider-internal) | `IntermediateSize` compact constructor (target width × source height × 3, in `long`) | It throws `ImageTooLargeToResize`, which `Gemma2OnnxEmbedder` reports as `EmbedderUnavailable` (AC-SRCH-65). No image that `ImageDecoding` accepts can reach it (3.9, AC-SRCH-89). |
 | Patch order, rescale, position ids and padding (provider-internal) | `Patchifier`, which accepts only a `ResizedImage` | AC-SRCH-59. |
 | Image input ids (provider-internal) | `ImageInputIds.of(PatchGrid)` | AC-SRCH-60. |
 | Vision output matches the image token count (provider-internal) | `Gemma2VisionEncoder` checks the `image_features` row count against `PatchGrid.imageTokens()` | A mismatch is an `IllegalStateException`, which `Gemma2OnnxEmbedder` turns into `EmbedderUnavailable` (AC-SRCH-65). |
@@ -352,7 +355,9 @@ Invariants, checked in this order by a rule table, each producing at most one `I
    vertical passes (target width × source height × 3 samples, computed in `long`) may hold at most
    48 MiB. Only a very tall, narrow image exceeds it, e.g. 1 × 16,777,216, whose 1-pixel width is
    upscaled to 48. Such an image is valid `ImagePixels`, but the provider refuses it before
-   allocating, as `EmbedderUnavailable` (AC-SRCH-65).
+   allocating, as `EmbedderUnavailable` (AC-SRCH-65). Only an image with a side under 64 px can
+   exceed the bound, and decoding rejects those as `TOO_SMALL` first, so no fetched or local image
+   reaches this refusal (3.9, AC-SRCH-89).
 3. **Data length**: `rgb.length == width × height × 3`, otherwise `DATA_LENGTH_MISMATCH`. A `null`
    array is rejected with `NullPointerException`.
 4. **Immutability**: the compact constructor stores a copy of `rgb`, and the `rgb()` accessor returns a
@@ -447,7 +452,7 @@ sub-package depends on `embedding` (for `ImagePixels`), `post` (for `MalformedCa
 | Image index invariants | `IndexedPost.restore` (invariant 7), `IndexedImage` compact constructor | |
 | Best entry, snippet and matched image | `IndexEntry.hitFor(query)` per entry kind, `EntryHit.BEST_FIRST`, `PostMatch.matchedImage()` | |
 | Scheme | `HttpImageSource` | Only `https`, on any host and port. Checked before every request, including redirects; otherwise `NOT_HTTPS`. There is no host allow-list (owner decision, 2026-10-14). |
-| Which image addresses a blog permits | `AddressCategory` (package-private enum): `AddressCategory.of(InetAddress)` is a rule table, and each category owns `permits(AddressCategory)` | The blog category is the least-permissive category among the post host's resolved addresses. Every resolved address of the image host, and of each redirect target, must be permitted by it; otherwise `Rejected(ADDRESS_NOT_PERMITTED)`, with no request sent to that host. Only a `NON_ROUTABLE` blog permits `NON_ROUTABLE` images. A post host that does not resolve gives `Unavailable`. The categorisation and the permits table are tested on the enum. |
+| Which image addresses a blog permits | `AddressCategory` (package-private enum): `AddressCategory.of(InetAddress)` is a rule table, and each category owns `permits(AddressCategory)` | The blog category is the least-permissive category among the post host's resolved addresses. Every resolved address of the image host, and of each redirect target, must be permitted by it; otherwise `Rejected(ADDRESS_NOT_PERMITTED)`, with no request sent to that host. Only a `NON_ROUTABLE` blog permits `NON_ROUTABLE` images. A post host that does not resolve gives `Unavailable`; (phase 5) an image host or redirect target that does not resolve gives `Rejected(UNKNOWN_HOST)` (3.9). The categorisation and the permits table are tested on the enum. |
 | Host resolution | `HostResolver` (package-private seam in `search.adapter.out`, wrapping `InetAddress`) | An adapter-only abstraction we own (ADR 0006), not a double of a JDK type. The production resolver uses `InetAddress.getAllByName`. Tests use a fixed-answer resolver, so a "public" image host can redirect to an internal one under WireMock. A WireMock post URL on `localhost` is a `LOOPBACK` blog, and a public IP literal (e.g. `https://93.184.216.34/p`) is a `PUBLIC` blog without DNS. |
 | Redirects | `HttpImageSource` follows them itself (the client never follows redirects), at most 3 | Each target must be `https` and be permitted by the blog category. The fourth redirect is `TOO_MANY_REDIRECTS`. |
 | Response status | `FetchStatus` (package-private) | 2xx: read the body. 3xx with `Location`: redirect. 408, 429, 5xx, timeouts and I/O errors: `Unavailable`. Any other status: `Rejected(HTTP_STATUS)`. |
@@ -570,6 +575,77 @@ encoder (about 195 MB), so it takes a few seconds longer.
 | `UNSUPPORTED_TYPE` | it is not a JPEG, PNG or GIF image (WebP is not supported) |
 | `UNDECODABLE` | it cannot be read as a JPEG, PNG or GIF image |
 | `TOO_SMALL` | it is smaller than 64 pixels on a side |
+| `UNKNOWN_HOST` | (phase 5) its host name does not resolve |
+
+### 3.9 Settling unreachable images (server robustness phase 5; draft)
+
+Review finding search 1: a post image that can never be fetched or embedded, but is classed as
+`Pending`, keeps its post stale for good. Every reconcile then re-embeds the post's text and
+retries the image (3.7, "Retry"). The owner's ruling: an edge case, fixed minimally. No aggregate, decision, outcome,
+recipe, port or index format changes.
+
+**Where the two cases are classified today.**
+- *Unknown host.* `HttpImageSource.attempt` catches every `IOException` as `Unavailable`. That
+  includes the `UnknownHostException` thrown by `HostResolver.resolve` for the post host (to get the
+  blog category), for the image host and for each redirect target, all before any request is sent.
+  `WithImages` maps `Unavailable` to `Pending`, so an image on a dead domain is retried forever.
+- *`ImageTooLargeToResize`.* Thrown by the gemma2 provider's `IntermediateSize` and turned into
+  `EmbedderUnavailable` by `Gemma2OnnxEmbedder.preprocess`, which `WithImages` maps to `Pending`.
+  **But no image that reaches the embedder can trigger it.** `ImageDecoding` admits only images with
+  both sides at least 64 px and at most 16,777,216 pixels, for post and query images alike. The
+  intermediate (target width × source height) then stays within the bound:
+  - when neither target side floors to 0, the target width is at most the scaled width, so the
+    intermediate holds at most √(645,120 × 16,777,216) ≈ 3.3 million pixels;
+  - when the target width falls back to 48, the image is at least 280 times taller than wide, and the
+    worst case allowed (64 × 262,144) needs 48 × 262,144 ≈ 12.6 million pixels;
+  - when the target height falls back to 48, the image is more than 280 times wider than tall, so
+    the pixel cap keeps its height at most 244 px, and the intermediate is at most
+    13,440 × 244 ≈ 3.3 million pixels.
+
+  The bound is 16,777,216 pixels (48 MiB of samples). Only an image under 48 px wide and over
+  349,525 px tall exceeds it, and `TOO_SMALL` rejects that first. So the finding's second case
+  needs **no behaviour change**: AC-SRCH-89 pins the property with the extreme shapes, without the
+  model, so a future change to the caps or the preprocessing cannot silently make it reachable.
+
+**Can an unknown host be told apart from a temporary DNS outage?** Not with documented behaviour.
+`InetAddress.getAllByName` documents one exception, `UnknownHostException`, "if no IP address for
+the host could be found". The JDK documents nothing that separates "this name does not exist" from
+"the resolver could not be reached or timed out". The model therefore uses a signal we already have
+and own: **the post's host is resolved first, on every post-image fetch.**
+- Post host does not resolve: the fetch stays `Unavailable` (as today, AC-SRCH-78). When the machine
+  is offline or DNS is down, this is what fails, so nothing is settled by mistake. This also covers a
+  rebuild or recipe change run while offline.
+- Post host resolves, image host (or a redirect target) does not: `Rejected(UNKNOWN_HOST)`. DNS
+  answered for the blog, so the image's own name is very likely gone.
+- **Trade-off (accepted for an edge case):** a partial outage, or a post host answered from the
+  JDK's address cache while DNS is down, can settle an image that would have resolved later. That
+  image is then not retried until the post changes (or the recipe does), which the README already
+  says of permanent failures. Nothing else is lost: the post's text and other images are indexed.
+
+**Query images.** A remote query image goes through the same `hop`, under `BlogCategory.PERMIT_ALL`
+with no post host. An unresolvable query host therefore becomes `ImageRefused(UNKNOWN_HOST)`, told
+to the person as "its host name does not resolve", instead of `ImageUnavailable` with the exception
+text. A query is never retried by the server, so nothing is settled; only the message changes.
+Splitting the behaviour by caller would need a flag, which ADR 0004 rules out.
+
+**Existing indexes heal themselves.** A post already stale because of such an image is re-embedded at
+the next reconcile, as before; this time the image is `Skipped`, the stored fingerprint then matches,
+and the post is `Keep` from then on. No recipe bump or migration is needed.
+
+| Decision | Owner | Notes |
+|---|---|---|
+| Image host or redirect target does not resolve | `HttpImageSource`'s image-host address check (the step in `hop` that today gives `ADDRESS_NOT_PERMITTED`) | Gives `Rejected(UNKNOWN_HOST)` before any request; no request is sent. The post-host resolution in `attempt` is unchanged (`Unavailable`). Suggested shape: the address check returns an `Optional<ImageRejection>` from a small rule table (unresolvable, then not permitted), so `hop` keeps its NPath. A redirect `Location` with no host already raises `UnknownHostException` in `addressesOf`, so it is `UNKNOWN_HOST` too. |
+| What an `UNKNOWN_HOST` image means for the index | Existing `ImageFetch.Rejected` → `ImageAttempt.Skipped` mapping in `WithImages` | Unchanged; already covered by AC-SRCH-71, so no new domain test. |
+| What the person is told | `ImageRejection.UNKNOWN_HOST.explanation()` | "its host name does not resolve". Covered by AC-SRCH-83's every-constant check and AC-SRCH-88. |
+| Logging | `HttpImageSource.warning` (unchanged) | The line becomes `search: image <url> skipped: UNKNOWN_HOST` instead of `unavailable, will retry: …`. |
+| `ImageTooLargeToResize` | `IntermediateSize` (unchanged) | Unreachable from `ImageDecoding`'s output; pinned by AC-SRCH-89. AC-SRCH-65 still holds for raw `ImagePixels`. |
+
+**Docs outside this model.** The README's "Image search" retry bullet should read:
+"An image that fails for a temporary reason, such as a timeout, a server error or the blog's own host
+not resolving, is retried at the next reconcile. One that can never be indexed, such as a 404, an
+unsupported format or an image host that no longer exists, is not retried until the post changes."
+`docs/reference/lifecycle.md` needs no change: startup, the job, threads and exit behaviour are
+untouched.
 
 ## 4. Domain events
 
@@ -1470,6 +1546,42 @@ And given two query threads that both reach the waiting state, one after the oth
 And given a gate held by a blocked query Q1, with the indexing thread already waiting and then a query Q2 waiting after it, releasing Q1 serves the indexing call before Q2 (first come, first served, so indexing is never starved).
 And the AC-APP-48 behaviour is unchanged on the fair gate: after `shutDown`, a call that was waiting throws `EmbedderUnavailable` without running its function, and `shutDown` returns `DRAINED` once the running call returns.
 
+### Settling unreachable images (server robustness phase 5; draft)
+
+Where the tests live:
+- **Adapter**: AC-SRCH-87 and 88 against WireMock over https with the `FixedHostResolver` seam (our
+  own `HostResolver`; a name it does not know throws `UnknownHostException`), as AC-SRCH-77 to 80 do.
+- **Provider** (`providers/gemma2`, pure, no model): AC-SRCH-89.
+- Not repeated: `Rejected` → `Skipped` → settled fingerprint → `UNCHANGED` is AC-SRCH-71's rule and
+  applies to every rejection reason; the every-constant explanation check is AC-SRCH-83's.
+
+**AC-SRCH-87: A post image whose host does not resolve is rejected, but only while the post's host resolves.**
+Given an `HttpImageSource` whose resolver knows `localhost` (the post URL's host, a `LOOPBACK` blog)
+and not `gone.example`,
+When `https://gone.example/a.jpg` is fetched for `https://localhost/p`,
+Then the result is `Rejected(UNKNOWN_HOST)`, no request reaches WireMock, and one stderr line
+`search: image https://gone.example/a.jpg skipped: UNKNOWN_HOST` is written.
+And an image on a resolvable host whose response redirects to `https://gone.example/b.jpg` is
+`Rejected(UNKNOWN_HOST)`, and no request is sent for the redirect target.
+And given a post URL whose host does not resolve either (`https://also-gone.example/p`), the same
+image is `Unavailable` (it will be retried), as AC-SRCH-78 already requires: the post host is resolved
+first.
+
+**AC-SRCH-88: A query image whose host does not resolve is refused with an explanation.**
+Given `QueryImageLoader` over an `HttpImageSource` whose resolver does not know `gone.example`,
+When it fetches `https://gone.example/a.png`,
+Then the result is `Rejected(UNKNOWN_HOST)`, no post URL is resolved and nothing is written to stderr.
+And `ImageRejection.UNKNOWN_HOST.explanation()` is `its host name does not resolve`.
+
+**AC-SRCH-89: No image the decoder accepts is too large for the gemma2 resize.** (unit, `TargetSize`
+and `IntermediateSize`, no model and no pixel data)
+Given the extreme sizes `ImageDecoding` admits: 64 × 262,144, 262,144 × 64, 4,096 × 4,096,
+64 × 64, 17,984 × 64 and 64 × 17,984,
+When each one's resize intermediate is built (`new IntermediateSize(TargetSize.of(w, h).width(), h)`),
+Then none throws `ImageTooLargeToResize`.
+And 47 × 356,962 (under 16,777,216 pixels, but under 64 px wide) still throws it, as AC-SRCH-65's
+1 × 16,777,216 does, so the bound itself is unchanged.
+
 ## 9. Decisions
 
 Model decisions (approved with the model by the owner on 2026-10-02):
@@ -1636,6 +1748,20 @@ Owner decisions on the phase 4 questions (all resolved 2026-10-15, owner):
   It is a different photograph of black swans (4032×3024 PNG, about 9.4 MB, so under the 10 MiB
   cap), copied into `core/src/test/resources`. It carries camera EXIF/XMP metadata but no location.
   No derived variant is used.
+
+Settling unreachable images (server robustness phase 5, 3.9, AC-SRCH-87 to 89; draft). Open
+questions for the owner, each with the recommendation:
+- **Q-SR5 1: settle an unresolvable image host only while the post's host resolves?**
+  Recommended: yes. The JDK documents no way to tell a name that does not exist from a DNS outage,
+  and the post host, already resolved first, keeps an offline run from settling images. A partial
+  outage can still settle an image until the post changes.
+- **Q-SR5 2: `ImageTooLargeToResize` needs no code change?** Recommended: yes. The decoder's 64 px
+  floor and 16-megapixel cap make it unreachable (3.9), and AC-SRCH-89 pins that. The alternative, a
+  new "image not embeddable" exception on the `ImageEmbedder` port mapped to `Skipped`, would change
+  the port, the provider and `FindPostsLikeImage` for a case that cannot occur.
+- **Q-SR5 3: query images also get `ImageRefused(UNKNOWN_HOST)`?** Recommended: yes. They share the
+  request path, the server never retries a query, and the message ("its host name does not resolve")
+  is clearer than the exception text it replaces.
 
 Owner decisions (all resolved 2026-10-02, owner):
 - **Q1 (resolved): the catalog change is in this slice.** It adds `shared.query.CatalogPosts` / `CatalogPostState` and

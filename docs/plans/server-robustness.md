@@ -18,8 +18,8 @@ PR updates the status table.
 | 1 Exit when the client is gone | `feature/server-lifecycle` | Merged (#42) | ADR 0012. The per-context stop ports `SyncStop`/`ReconcileStop` are reused by phase 6 |
 | 2 Contain errors | `feature/contain-errors` | Merged (#44) | ADR 0013; fatal JVM errors exit with 70 |
 | 3 Resilient sync HTTP | `feature/sync-http-resilience` | Merged (#46) | ADR 0015 |
-| 4 Short Blogger page | `feature/blogger-short-page` | In review | ADR 0016; unlisted posts are confirmed before withdrawal |
-| 5 Settle unreachable images | `feature/settle-unreachable-images` | Planned | Minimal |
+| 4 Short Blogger page | `feature/blogger-short-page` | Merged (#48) | ADR 0016; unlisted posts are confirmed before withdrawal |
+| 5 Settle unreachable images | `feature/settle-unreachable-images` | In progress | Minimal |
 | 6 Fresh results without blocking searches | `feature/search-triggered-refresh` | Merged (#45) | Builds on phase 1's stop-between-units; recommended order 0 → 1 → 2 → 6 → 3 → 4 → 5 |
 
 ## What triggered this
