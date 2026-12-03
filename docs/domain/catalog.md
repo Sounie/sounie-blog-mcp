@@ -5,6 +5,8 @@ additions (ADR 0011 phase 2: section 3.6, AC-CAT-33 to AC-CAT-41, Q9 to Q13) wer
 owner on 2026-10-13.
 The resilient sync HTTP additions (server robustness phase 3: section 3.7, AC-CAT-43 to AC-CAT-50, Q14 to
 Q18, ADR 0015) were approved by the owner on 2026-12-04, with the rulings recorded in section 8.
+The short Blogger page additions (server robustness phase 4: sections 3.8 and 3.9, AC-CAT-51 to AC-CAT-59, Q19 to Q23,
+ADR 0016) were approved by the owner on 2026-12-04, with the rulings recorded in section 8 (Q19 to Q23).
 Package: `nz.sounie.blogmcp.catalog`
 Feature tag for acceptance criteria: `CAT`
 
@@ -55,8 +57,17 @@ It is **not** responsible for:
 | Image exclusion | One rule that drops an `<img>`: `EMOJI` (class `emoji` or `wp-smiley`); `TOO_SMALL` (a declared `width` or `height` attribute below 64, which also covers 1×1 and 0×0 **tracking pixels**; a value that is not a whole number of pixels, such as `100%`, counts as not declared); `NOT_HTTPS` (the resolved URL is not absolute `https`, which covers `data:` URIs, `http:` URLs and unparseable URLs). Duplicates are not an exclusion rule: `PostImages` owns them. | `ImageExclusion` (enum rule table, `catalog.adapter.out`) |
 | Post snapshot | What a blog source currently says about one post, already mapped to catalog language. It is the input to publish and revise. | `PostSnapshot` |
 | Source entry | One item returned by a blog source. It is one of: **available** (carries a post snapshot), **not public** (for example a password-protected post) or **malformed** (could not be mapped, with a reason and the source post ID if one could be read). | `SourceEntry` (sealed: `Available`, `NotPublic`, `Malformed`) |
-| Blog source | Port that pages through the source entries of a site, optionally only those changed since a given instant. | `BlogSource` (domain port) |
+| Blog source | Port that pages through the source entries of a site, optionally only those changed since a given instant. (Phase 4) It also answers withdrawal confirmations. | `BlogSource` (domain port) |
 | Source page | One page of source entries, plus whether more pages follow. | `SourcePage` |
+| Full listing / changes listing | (server robustness phase 4) What a blog source is asked for. A **full listing** has no `changedSince`: every entry of the site (a reconcile, or the first sync of a site with no checkpoint). A **changes listing** has a `changedSince` (an incremental sync with a checkpoint). Only a full listing in `RECONCILE` mode can lead to withdrawals. | `BlogSource.fetch(…, Optional<Instant> changedSince, …)`: empty or present |
+| Page size | How many entries a source asks for per page: Blogger `max-results=150`, WordPress `per_page=100`. | `BloggerSource.MAX_RESULTS`, `WordPressSource.PER_PAGE` |
+| Short page / empty page | A page holding fewer entries than the page size / holding none (a Blogger feed with no `entry` key or an empty `entry` array). | `received` in `PagingRule.hasMore(reached, received)` |
+| Reported total | How much the platform says the listing holds, read from each response: Blogger `openSearch$totalResults` (entries), WordPress `X-WP-TotalPages` (pages). It is **usable** only if it parses as a whole number (negative counts as 0). Each page is judged by its own response's total. | `PagingRule.from(Optional<String>, int)` → `KnownTotal` or `UntilShortPage` |
+| Stalled listing | (phase 4) A Blogger full listing whose page holds no entries while its usable reported total says more remain. The start-index can't advance, so the listing can't be finished: the source is unavailable (`SourceUnavailable`), and the sync ends `PARTIAL` (or `FAILED` on the first page). A `PARTIAL` reconcile withdraws only unlisted posts the source confirms gone (3.9). | `PagingRule.EmptyPageStalls` |
+| Unlisted post | (phase 4) A stored post of the site whose source post ID did not appear in a reconcile's listing. On its own, being unlisted never withdraws a post: the source must first confirm it gone. | `Listing.lists(SourcePostId)` is false |
+| Withdrawal confirmation | (phase 4, ADR 0016) Asking the source about one unlisted post by its source post ID, with one `GET` of that post's own resource (Blogger: its feed entry; WordPress: its REST post). It is a unit of work: the stop is checked before each one, and phase 3's limits and retry policy apply to its request. | `BlogSource.presenceOf(Site, SourcePostId, SyncStop)` |
+| Post presence | (phase 4) The source's answer to a withdrawal confirmation. **`GONE`**: HTTP 401, 403, 404 or 410, so the post is withdrawn (owner, Q22: a post the public can't read should no longer be searchable). **`PRESENT`**: HTTP 200, so it is kept. **`UNCONFIRMED`**: any other permanent answer (another status, or a body over the size limit), so it is kept. **`UNREACHABLE`**: retries exhausted, or a stop prevented an attempt, so it is kept and the confirmation pass ends. | `PostPresence` enum (`catalog.application`) |
+| Confirmation pass | (phase 4) After a reconcile's listing is `COMPLETED` or `PARTIAL`, and its withdrawals aren't suppressed: confirm the unlisted posts in ascending post ID order, **at most 25 per site per sync**, and withdraw each one confirmed `GONE`. The pass ends early at the first `UNREACHABLE` answer or a requested stop. Every unlisted post it didn't confirm `PRESENT` or `GONE` is kept and counted in one `UNLISTED_POSTS_NOT_CONFIRMED` warning. | `WithdrawalConfirmation` (`catalog.application`), `WithdrawalConfirmation.PER_SYNC` = 25 |
 | Request attempt | (server robustness phase 3) One HTTP `GET` to a blog platform and its **whole** response: connecting, any redirects, the headers and the entire body. It is bounded by the attempt timeout and the response size limit. A page fetch is one or more requests (WordPress: the posts listing plus one tag lookup per 100 tag IDs; Blogger: the feed), and each request has up to three attempts. | `JsonHttp` (`catalog.adapter.out`), outcome `AttemptOutcome` |
 | Attempt timeout | (phase 3) How long one request attempt may take, from sending to the last byte of the body: **10 s**. On expiry the exchange is cancelled and the attempt is a transient failure. | `HttpLimits.SYNC.attemptTimeout()` |
 | Response size limit | (phase 3) At most **16 MiB** of body per response. A larger body is cut off as soon as it passes the limit, never read in full, and the attempt is a permanent failure. | `HttpLimits.SYNC.maxBodyBytes()`, `CappedBody` |
@@ -64,20 +75,20 @@ It is **not** responsible for:
 | Permanent failure | (phase 3) An attempt that trying again at once won't fix: any status other than 200 that is not 5xx, including **408 and 429** (owner: retrying when rate limited is not sensible, given how time-sensitive processing is), or a body over the response size limit. It is never retried. Unreadable or wrongly shaped JSON in a 200 response is not retried either. | `AttemptOutcome.Permanent`, `ResponseStatus.PERMANENT` |
 | Retry policy | (phase 3) At most **3 attempts** per request. After a transient failure it pauses, then tries again: **1 s**, then **2 s** (doubling, capped at 4 s). The first success or permanent failure ends it. When all three attempts fail transiently, the source is unavailable "after 3 attempts". **No pause and no attempt starts once the sync stop is requested**: the request then fails at once as unavailable ("not retried: stop requested"). Only `GET`s are ever sent, so every retry is idempotent. | `RetryPolicy.SYNC`, `AttemptOutcome.Stopped` |
 | Pause | (phase 3) The wait between two attempts. In production it sleeps; tests record it instead of waiting. | `Pause` (`catalog.adapter.out`, package-private) |
-| Page limit | (phase 3) At most **50 pages** per site per sync. If a source still has a next page after 50, the sync has **reached the page limit**: it ends `PARTIAL`, never `COMPLETED`, so nothing is withdrawn and a reconcile isn't marked done. | `PageLimit.PER_SYNC`, `PageLimitReached` (a `SourceUnavailable`), both in `catalog.domain.sync` |
+| Page limit | (phase 3) At most **50 pages** per site per sync. If a source still has a next page after 50, the sync has **reached the page limit**: it ends `PARTIAL`, never `COMPLETED`, so a reconcile isn't marked done. (Phase 4) Unlisted posts are then withdrawn only if the confirmation pass confirms them gone. | `PageLimit.PER_SYNC`, `PageLimitReached` (a `SourceUnavailable`), both in `catalog.domain.sync` |
 | Change order | The order in which a blog source returns changed entries: `OLDEST_FIRST`, `NEWEST_FIRST` or `UNORDERED`. It decides when the checkpoint may advance. WordPress is `OLDEST_FIRST` and Blogger is `NEWEST_FIRST` (both verified). | `ChangeOrder` |
 | Publish (a post) | Add a post the catalog has not seen before. | `Post.publish(...)` |
 | Revise (a post) | Apply a snapshot to a known post, checked against the post's site exactly like publish. A revision is **material** only if the title, body, body completeness, tags, canonical URL, published-at or post images changed. | `Revision Post.revise(Site site, PostSnapshot snapshot)` |
 | Withdraw (a post) | Remove a post from the catalog because it is no longer publicly listed. | `Post.withdraw(reason)` |
-| Withdrawal reason | `NO_LONGER_LISTED` (missing from a complete reconcile), `NO_LONGER_PUBLIC` (seen as not public, e.g. password-protected) or `SITE_REMOVED` (its site is no longer in the sites configuration; AC-CAT-32). | `WithdrawalReason` |
+| Withdrawal reason | `NO_LONGER_LISTED` (missing from a reconcile's listing and, from phase 4, confirmed `GONE` by the source), `NO_LONGER_PUBLIC` (seen as not public, e.g. password-protected) or `SITE_REMOVED` (its site is no longer in the sites configuration; AC-CAT-32). | `WithdrawalReason` |
 | Sync | One run that brings a site's posts up to date with its blog source. A sync is either **incremental** (from the checkpoint) or a **reconcile**. | `SyncSite` use case |
 | Checkpoint | Per-site high-water mark: the latest `updatedAt` up to which every changed entry is known to have been handled. It is absent before the first successful sync. | `SyncCheckpoint` aggregate |
 | Overlap margin | How far before the checkpoint an incremental sync starts asking for changes, to tolerate equal timestamps and paging shifts. It is fixed at **1 hour** (owner decision, Q4). It does **not** need to cover site timezone offsets, because sources always send an explicit UTC offset (see 3.4). | `OverlapMargin` |
-| Reconcile | A full pass over every entry of a site, ignoring the checkpoint. It applies all snapshots and then withdraws posts that were not listed. A reconcile is **due** only when the last one is *strictly* older than 24 hours, or there has never been one. `SyncAllSites.run(RECONCILE)` forces a reconcile of every site, whether due or not. | `SyncSite` in `RECONCILE` mode |
+| Reconcile | A full pass over every entry of a site, ignoring the checkpoint. It applies all snapshots and then withdraws posts that were not listed (from phase 4, only those the source confirms gone, 3.9). A reconcile is **due** only when the last one is *strictly* older than 24 hours, or there has never been one. `SyncAllSites.run(RECONCILE)` forces a reconcile of every site, whether due or not. | `SyncSite` in `RECONCILE` mode |
 | Sync report | Outcome of one sync: mode, outcome, pages fetched, counts of published, revised, unchanged and withdrawn posts, skipped entries with their reasons, warnings, and the checkpoint before and after. `Touched` and `Stale` revisions count as **unchanged**. A stored post that is seen as not public counts as **withdrawn**. | `SyncReport` |
-| Sync warning | Something the owner should know about that did not stop an entry being applied. Kinds: `SOURCE_NOTE` (a source-side oddity, e.g. an unresolvable WordPress tag ID); `EMPTY_LISTING_WITHDRAWALS_SUPPRESSED` (a complete reconcile listed zero entries, so nothing was withdrawn); `UNIDENTIFIED_MALFORMED_ENTRY_WITHDRAWALS_SUPPRESSED` (a reconcile met a malformed entry with no readable source post ID, so nothing was withdrawn). | `SyncWarning` (with `SyncWarning.Kind`) |
-| Sync outcome | `COMPLETED` (every page was handled), `PARTIAL` (failed after at least one page was handled, including (phase 3) reaching the page limit), `FAILED` (no page was handled), `SKIPPED` (a sync for the same site was already running) or `STOPPED` (server robustness phase 1: the **sync stop** ended the sync at a unit boundary before every page was handled; app.md 3.10). A stopped sync follows the `PARTIAL` rules: the checkpoint moves only after fully handled pages of an oldest-first source, `afterLastPage` never runs, and in `RECONCILE` mode nothing is withdrawn and `markReconciled` does not happen (AC-APP-63). | `SyncOutcome` |
-| Sync stop | (server robustness phase 1) Our port that says whether a stop has been requested. `SyncAllSites.run(mode, stop)` passes it through `SyncSite` to `SyncRun`. It is consulted only between units: before each page fetch, before each entry of a page, and before each withdrawal of a removed site's posts. (Phase 3) Inside a page fetch, `SyncRun` passes it to the blog source, which consults it before every request attempt and every pause between attempts (3.7). The entry in flight, including its save, its event and the indexing that event triggers, always finishes. `NEVER` never stops. The app's `StopRequest` implements it, and so does (phase 6) the app's refresh timebox (app.md 3.10, 3.12). | `SyncStop` (`catalog.application`): `stopRequested()`, `NEVER` |
+| Sync warning | Something the owner should know about that did not stop an entry being applied. Kinds: `SOURCE_NOTE` (a source-side oddity, e.g. an unresolvable WordPress tag ID); `EMPTY_LISTING_WITHDRAWALS_SUPPRESSED` (a complete reconcile listed zero entries, so nothing was withdrawn); `UNIDENTIFIED_MALFORMED_ENTRY_WITHDRAWALS_SUPPRESSED` (a reconcile met a malformed entry with no readable source post ID, so nothing was withdrawn); (phase 4) `UNLISTED_POSTS_NOT_CONFIRMED` (the confirmation pass kept unlisted posts it couldn't confirm present or gone, because of the 25 cap, an `UNCONFIRMED` or `UNREACHABLE` answer, or a stop; the detail gives the counts). | `SyncWarning` (with `SyncWarning.Kind`) |
+| Sync outcome | `COMPLETED` (every page was handled), `PARTIAL` (failed after at least one page was handled, including (phase 3) reaching the page limit), `FAILED` (no page was handled), `SKIPPED` (a sync for the same site was already running) or `STOPPED` (server robustness phase 1: the **sync stop** ended the sync at a unit boundary before every page was handled; app.md 3.10). A stopped sync follows the `PARTIAL` rules: the checkpoint moves only after fully handled pages of an oldest-first source, `afterLastPage` never runs, and in `RECONCILE` mode nothing is withdrawn and `markReconciled` does not happen (AC-APP-63). (Phase 4) A stopped sync makes no withdrawal confirmations either. A `PARTIAL` reconcile runs the confirmation pass, and a `FAILED` one doesn't (3.9). | `SyncOutcome` |
+| Sync stop | (server robustness phase 1) Our port that says whether a stop has been requested. `SyncAllSites.run(mode, stop)` passes it through `SyncSite` to `SyncRun`. It is consulted only between units: before each page fetch, before each entry of a page, before each withdrawal of a removed site's posts, and (phase 4) before each withdrawal confirmation. (Phase 3) Inside a page fetch, `SyncRun` passes it to the blog source, which consults it before every request attempt and every pause between attempts (3.7). The entry in flight, including its save, its event and the indexing that event triggers, always finishes. `NEVER` never stops. The app's `StopRequest` implements it, and so does (phase 6) the app's refresh timebox (app.md 3.10, 3.12). | `SyncStop` (`catalog.application`): `stopRequested()`, `NEVER` |
 | Refresh sync | (server robustness phase 6) A sync of every configured site in `INCREMENTAL` mode, **never upgraded** to `RECONCILE`, even for a site whose reconcile is due (or that has no checkpoint, which then gets a full listing but no withdrawals and no `markReconciled`). Otherwise exactly like `run`: removed sites' posts are withdrawn first, each site is isolated, and every site gets a report. The app runs it for a search-triggered refresh, under a timebox (app.md 3.12), and logs only the reports that **changed or failed**. | `SyncAllSites.refresh(SyncStop)` |
 | Changed or failed (a sync report) | (phase 6) Whether a sync report is worth a log line after a refresh: it published, revised or withdrew at least one post, or its outcome is `FAILED` or `PARTIAL`. `COMPLETED`, `STOPPED` or `SKIPPED` with nothing published, revised or withdrawn is not (unchanged and touched posts don't count). | `SyncReport.changedOrFailed()` |
 | Skipped entry | A source entry that was not applied, with its source post ID (if readable) and reason: `MALFORMED`, `NOT_PUBLIC` or `DUPLICATE_CANONICAL_URL`. An unresolvable WordPress tag ID is *not* a skip; it is a `SyncWarning` of kind `SOURCE_NOTE` (AC-CAT-8). | `SkippedEntry` |
@@ -151,12 +162,17 @@ behind the domain port `SiteDirectory`.
   **No false completeness**: a source must never report a page as the last one when the listing may be truncated.
   - A response whose body has an unexpected shape (not the expected JSON object or array, or a missing entries container where one is required) is `SourceUnavailable`, never an empty page.
   - A missing or unparseable total count (`X-WP-TotalPages`, `openSearch$totalResults`) means "keep paging until a short or empty page", never "no more pages".
+  - (Phase 4, 3.8) On a Blogger **full listing** with a usable reported total, a short page does **not** end the listing while the total says more remain: paging continues from the next start-index. An empty page before the total is reached is a **stalled listing**, `SourceUnavailable`, never the last page.
   - Why: a reconcile that wrongly believes it saw the complete listing would withdraw every post it did not see.
   **Bounded and retried** (phase 3, 3.7): the signature becomes `fetch(Site site, Optional<Instant> changedSince,
   PageCursor cursor, SyncStop stop)`. Every request a source makes is bounded in time (attempt timeout) and size
   (response size limit). A transient failure is retried inside the adapter under the retry policy, but no attempt or pause
   starts once `stop` reports a stop. `fetch` throws `SourceUnavailable` only once retrying is over or has been stopped, so
   callers never retry.
+  **Withdrawal confirmation** (phase 4, 3.9, ADR 0016): `PostPresence presenceOf(Site site, SourcePostId id, SyncStop stop)`
+  sends one `GET` for that post's own resource, under the same limits, retry policy and stop as `fetch`. It never throws
+  for an HTTP or transport failure: it returns `GONE` for 401, 403, 404 or 410, `PRESENT` for 200, `UNCONFIRMED` for any other
+  permanent answer, and `UNREACHABLE` once retries are exhausted or a stop prevented an attempt. It doesn't parse the body.
 - `PostRepository`: `findById(PostId)`, `findByCanonicalUrl(CanonicalUrl)`, `findIdsBySite(SiteId)`, `findSiteIds()`, `save(Post)`, `delete(PostId)`.
 - `SyncCheckpointRepository`: `find(SiteId)`, `save(SyncCheckpoint)`, `delete(SiteId)`.
 - `SiteDirectory`: `SitesConfiguration load()`.
@@ -164,7 +180,7 @@ behind the domain port `SiteDirectory`.
 
 ### 3.5 Application use cases (`catalog.application`)
 
-- `SyncSite(siteId, mode = INCREMENTAL | RECONCILE)` returns a `SyncReport`. For each entry it loads, publishes or revises, and saves **one post at a time** (one aggregate per transaction). It then advances and saves the checkpoint according to 3.2. A reconcile withdraws only if the run `COMPLETED` (see AC-CAT-21 to AC-CAT-23). At most one sync runs per site at any moment, and a second request returns `SKIPPED`. (Phase 3) A sync fetches at most the page limit, 50 pages; a source with more ends the sync `PARTIAL` (3.7, AC-CAT-49).
+- `SyncSite(siteId, mode = INCREMENTAL | RECONCILE)` returns a `SyncReport`. For each entry it loads, publishes or revises, and saves **one post at a time** (one aggregate per transaction). It then advances and saves the checkpoint according to 3.2. A reconcile withdraws only if the run `COMPLETED` (see AC-CAT-21 to AC-CAT-23). (Phase 4, 3.9) A reconcile whose listing is `COMPLETED` or `PARTIAL` withdraws only the unlisted posts that the confirmation pass confirms `GONE`. `markReconciled` still follows only a `COMPLETED` run. At most one sync runs per site at any moment, and a second request returns `SKIPPED`. (Phase 3) A sync fetches at most the page limit, 50 pages; a source with more ends the sync `PARTIAL` (3.7, AC-CAT-49).
 - `SyncAllSites(mode)` runs `SyncSite` for each configured site independently. A failure in one site does not stop the others. `run(INCREMENTAL)` uses `RECONCILE` only for a site whose reconcile is due. `run(RECONCILE)` forces a reconcile of every site. Before syncing, it withdraws every stored post whose site ID is not in the (valid) sites configuration, with reason `SITE_REMOVED`, and deletes that site's checkpoint (owner decision, Q5; AC-CAT-32).
 - (phase 6) `SyncAllSites.refresh(stop)` is the **refresh sync**: the same as `run`, except that each site's mode is always `INCREMENTAL`. Which per-site mode applies is a strategy chosen once per entry point (`run`: the requested mode, upgraded when due; `refresh`: `INCREMENTAL`), so the shared loop has no flag (AC-CAT-42). `SyncReport.changedOrFailed()` decides which of its reports the app logs (owner ruling: refreshes log quietly). Whether an outcome counts as a failure is owned by the `SyncOutcome` variant, so the report's rule has no outcome switch.
 - `GetPost(PostId | url)` returns `Optional<PostView>`. URL lookup **normalises**: lower-case scheme and host, `http` is treated as `https`, the fragment is dropped, the default port is dropped, and a trailing slash on the path is ignored. The query string is kept.
@@ -304,6 +320,172 @@ requested, a page fetch costs at most **the one attempt already in flight**. Wha
 - **1 and 3:** no change. No thread is added or changed: the JDK HTTP client's own threads already existed, and
   `sendAsync` doesn't add any that we own. The job is still never interrupted.
 
+### 3.8 Short Blogger page (server robustness phase 4; approved 2026-12-04)
+
+Review finding sync 2. Owner ruling (2026-12-02): "Short Blogger page: avoid the edge case where possible", for example
+by paging on the reported total rather than stopping at a short page; fall back to `SourceUnavailable` (`PARTIAL`, no
+withdrawals). Further owner ruling (2026-12-04): "If we can detect that a post has been withdrawn then we should respect
+that and remove it from our local index". So unlisted posts are confirmed with the source before any withdrawal (3.9).
+
+Phase 4 has two parts. **Paging** (this section, adapter only) avoids the short page where it can. **Confirmation** (3.9)
+makes sure that no listing, short or not, withdraws a post the source hasn't confirmed gone.
+
+**Problem today.** `BloggerSource` wraps its paging rule in `PagingRule.ShortPageEnds`, so **any** page of fewer than
+150 entries ends the listing, even when `openSearch$totalResults` says more remain. On a full listing in `RECONCILE`
+mode, `SyncRun` then believes it saw every entry and withdraws every stored post it didn't see (`NO_LONGER_LISTED`).
+One short page from the feed therefore withdraws live posts until the next complete reconcile lists them again.
+
+**Shape of the paging fix.** Adapter only: `BloggerSource` and `PagingRule` (`catalog.adapter.out`). `SyncRun` already
+turns `SourceUnavailable` into `FAILED`/`PARTIAL`, and `PageLimit` already bounds the number of pages (3.7).
+
+Each decision has one owning type, tested there; callers compose them without branching.
+
+| Decision | Owner | Rule |
+|---|---|---|
+| Which paging rule a Blogger listing follows | `BloggerSource.fetch`, chosen once per response from `changedSince` with `Optional.map(…).orElseGet(…)` (no `if`) | **Changes listing** (`changedSince` present): `ShortPageEnds(PagingRule.from(total, 150), 150)`, exactly as today (Q19). **Full listing** (`changedSince` empty): `EmptyPageStalls(PagingRule.from(total, 150))`. The `ShortPageEnds` wrapper is gone from the full listing. |
+| Whether a usable total exists | `PagingRule.from` (unchanged) | A whole number gives `KnownTotal(max(0, n))`; missing or unparseable gives `UntilShortPage(150)` (3.4, unchanged). |
+| Whether more entries remain | `KnownTotal.hasMore(reached, received)` (unchanged) | `reached < total`, where `reached` = last start-index read = `start-index + received − 1`. So on a full listing a short page is followed by another request while the total says more, and the listing ends as soon as the total is reached, whatever the page held. |
+| Whether an empty page stalls the listing | **New** `PagingRule.EmptyPageStalls(PagingRule rule)` (record, package-private, a `PagingRule` variant) | `hasMore(reached, received)` returns the wrapped rule's answer, except that an **empty page (`received == 0`) for which the wrapped rule says more** throws `SourceUnavailable` ("Blogger feed returned no entries at start-index `reached + 1` before its reported total was reached"). An empty page the wrapped rule calls done (total reached, total 0, or no usable total) simply ends the listing. One decision, one type: no other type checks for an empty page. |
+| Where the next page starts | `BloggerSource.nextCursor` (unchanged) | `start-index + received`: advance by the entries **received**, never by the page size. A short page can then only cause entries to be read twice (harmless: the second is `Unchanged`), never skipped. |
+
+`EmptyPageStalls` around `UntilShortPage` never throws (that rule never says more after an empty page), so a full
+listing without a usable total keeps today's rule: page until a short or empty page (3.4).
+
+**Termination (full listing).** Every Blogger page fetch of a full listing has exactly one result:
+1. no next page (the total is reached, or there is no usable total and the page is short or empty);
+2. a next start-index **at least one greater** than this one (the page held at least one entry); or
+3. `SourceUnavailable` (an empty page while the total says more, or any failure from 3.7).
+
+So within one sync the start-index strictly increases and the same page is never requested twice. A total that lies:
+- **keeps claiming more while pages come back empty**: ends at the first empty page, by rule 3, after one request (no
+  retry, because the HTTP exchange succeeded);
+- **keeps claiming more while pages hold a few entries each** (or keeps growing): ends at the page limit, 50 pages,
+  as `PageLimitReached`, so `PARTIAL` (3.7, AC-CAT-49);
+- **shrinks mid-listing**: the page whose own total is reached ends the listing (rule 1). Any stored post that then goes
+  unlisted is confirmed before it is withdrawn (3.9, Q21);
+- **grows mid-listing**: paging follows the larger total, within the page limit.
+
+At worst a full listing costs 50 page fetches, each bounded as in 3.7, the same bound as today.
+
+**Changes listing (incremental): unchanged.** A short page still ends it, and an empty page ends it without error. No
+withdrawal can follow from a changes listing, so the finding doesn't apply there. A change missed by an early end
+(older than the entries seen, since Blogger is newest-first) is picked up by the next reconcile, within 24 hours. Whether
+`openSearch$totalResults` counts only the entries matching `updated-min` isn't documented, so following
+it there could request empty pages and turn every incremental sync into `PARTIAL` (Q19).
+
+**What a stalled listing does to the run.** It reaches `SyncRun` as `SourceUnavailable`: `FAILED` on the first page,
+otherwise `PARTIAL`. The Blogger checkpoint (newest-first) is unchanged. `markReconciled` doesn't happen, so the reconcile
+is retried on the next run, and the report carries the message (AC-CAT-19, AC-CAT-20). A `PARTIAL` reconcile then runs
+the confirmation pass: unlisted posts the source confirms gone are withdrawn, and all others are kept (3.9, AC-CAT-56).
+So deletions are honoured even if the total over-reports for good (Q20).
+
+**Tests that change.** `BloggerSourceTest.stops_when_a_page_has_fewer_than_150_entries` asserts the defect (a 2-entry
+full-listing page reporting 209 has no next page). It is replaced by AC-CAT-51 (full listing) and AC-CAT-54 (the same page
+in a changes listing). `PagingRuleTest`'s `ShortPageEnds` tests stay: the variant is still used for changes listings.
+
+**Lifecycle.** The paging part alone changes nothing in `docs/reference/lifecycle.md`: a stalled listing is one more
+`SourceUnavailable`, and the page limit already bounds paging. The confirmation pass does change it (3.9).
+
+**Out of scope (paging).**
+- WordPress paging: it pages by page number against `X-WP-TotalPages`, so a short or empty page mid-listing already
+  advances to the next page, and the listing ends only at the reported page count. No change.
+- Comparing totals across pages of one listing: the source is stateless between pages, and each page is judged by its
+  own total.
+
+### 3.9 Confirmed withdrawals (server robustness phase 4, ADR 0016; approved 2026-12-04)
+
+Owner rulings (2026-12-04): "If we can detect that a post has been withdrawn then we should respect that and remove it
+from our local index", with the option "Confirm unlisted posts", applied to every full reconcile (Q20, Q21). "401 or 403
+should be treated as a signal that the post should no longer be searchable" (Q22). So a post the source answers 401, 403,
+404 or 410 for is withdrawn. Any other answer (200, a transient failure, another failure, a stop) keeps it.
+
+**Basis.** Neither platform documents what its single-post resource returns for a deleted or unpublished post. So the
+endpoints below are used without a documented contract, and our own WireMock ACs (AC-CAT-58, AC-CAT-59) pin down how each
+answer is treated. An answer we don't expect keeps the post (`UNCONFIRMED`), which is the safe side.
+
+**One rule for every reconcile (owner-approved).** Being unlisted never withdraws a post on its own, whether
+the listing `COMPLETED` or ended `PARTIAL`. A reconcile withdraws an unlisted post only when the source confirms it `GONE`.
+Why one rule rather than "complete listings withdraw as before, partial ones confirm":
+- **Safer.** A complete listing can also miss a live post, through an offset shift while the reconcile reads its pages
+  (Q21) or through a source bug we haven't seen. Confirmation keeps such a post. A wrong withdrawal deletes the post and
+  its index entry, and costs a re-embed when the post comes back. A wrong keep costs at most a day's staleness.
+- **Simpler.** One path in `SyncRun` and one set of tests, with no "how was the listing ended?" branch in the withdrawal
+  logic.
+- **Cheap.** On a complete listing the unlisted posts are the ones deleted since the last reconcile: normally zero,
+  occasionally one or two. So a normal reconcile makes no extra requests.
+- **Cost of the choice.** A deleted or unpublished post now costs one extra `GET` before it is withdrawn. If a platform
+  answers it with something other than 401, 403, 404 or 410, it is kept and counted in the warning, and the next reconcile
+  checks it again.
+
+**When the pass runs.** It runs only in `RECONCILE` mode, after a listing that is `COMPLETED` or `PARTIAL`, and only when
+`Listing.withdrawalDecision()` is `Withdraw`. That decision is unchanged: a listing with zero entries, or with an
+unidentified malformed entry, still suppresses withdrawals and makes no confirmations.
+- `FAILED` runs (no page handled) make no confirmations: the source just failed, and every stored post would be unlisted.
+- `STOPPED` runs make none: a stop was requested.
+- Incremental syncs make none, including a refresh and a first sync with no checkpoint, because they never withdraw.
+- `markReconciled` follows a `COMPLETED` listing exactly as before, even when the pass kept some posts unconfirmed. They
+  are checked again at the next reconcile. A `PARTIAL` reconcile is never marked.
+
+Each decision has one owning type, tested there; callers compose them without branching.
+
+| Decision | Owner | Rule |
+|---|---|---|
+| Which runs confirm unlisted posts | `SyncMode` (as for `afterCompleteRun` today) | `RECONCILE` runs the withdrawal step after a `COMPLETED` listing (then `markReconciled`), and after a `PARTIAL` one (no `markReconciled`), through two hooks: `afterCompleteRun(Runnable)` (existing) and a new `afterPartialRun(Runnable)`. `INCREMENTAL` runs neither. `SyncRun.run`'s existing catch already chooses between `FAILED` and `PARTIAL` with one ternary. That ternary now picks between two methods, `failed(message)` and `partial(message)`, and only `partial` calls the new hook, so `SyncRun` gains no branch. |
+| Whether withdrawals are allowed at all | `Listing.withdrawalDecision()` (unchanged) | `Suppress` (empty listing, or an unidentified malformed entry): one warning, no confirmations. `Withdraw`: run the confirmation pass. |
+| Which unlisted posts are confirmed, in what order, and when the pass ends | New `WithdrawalConfirmation` (`catalog.application`, package-private; `PER_SYNC` = 25, a constructor argument so tests can use a small cap; rejects a cap below 1) | A pipeline over `posts.findIdsBySite(site)` filtered by `!listing.lists(…)`, sorted by post ID: `limit(cap)`, then `takeWhile(no stop requested)`, then `presenceOf`, then `takeWhile(presence doesn't end the pass)`, and each `GONE` post is withdrawn with `NO_LONGER_LISTED` through `PostWithdrawals`. It returns a small tally (withdrawn, confirmed present, not confirmed), from which `SyncRun` takes the withdrawn count and, when "not confirmed" > 0, one `UNLISTED_POSTS_NOT_CONFIRMED` warning. Posts past the cap, posts after an `UNREACHABLE` answer or a stop, and `UNCONFIRMED` posts all count as not confirmed. |
+| What an answer means | New `PostPresence` enum (`catalog.application`, public: it is in the port's signature): `GONE`, `PRESENT`, `UNCONFIRMED`, `UNREACHABLE` | Each constant owns `void settle(Runnable withdraw)` (only `GONE` runs it) and `boolean endsPass()` (only `UNREACHABLE` is true). So the pass never switches on the answer. |
+| How a final HTTP outcome becomes an answer, for a listing and for a confirmation | Each `AttemptOutcome` variant (`catalog.adapter.out`, 3.7) has two readings: `body()` (listing, as before) and `presence()` (confirmation, new). A new variant is `Gone(String reason)` | **Confirmation** (`presence()`): `Succeeded` → `PRESENT`, `Gone` → `GONE`, `Permanent` → `UNCONFIRMED`, `Transient` (retries exhausted) and `Stopped` → `UNREACHABLE`. **Listing** (`body()`): `Gone` throws `SourceUnavailable("HTTP 403")` (naming its status) exactly as `Permanent` does, so 401, 403, 404 and 410 on a listing request are still permanent failures (AC-CAT-46 unchanged). `Gone` is final: `orElseRetry` returns itself. There is no flag: the caller chooses the reading by calling `JsonHttp.get` (which uses `body()`) or `JsonHttp.presence` (which uses `presence()`), and each variant answers both (ADR 0004 rules 2 and 5). |
+| Which statuses mean gone | `ResponseStatus`, the existing rule table, gains `GONE` (401, 403, 404 and 410) ahead of `PERMANENT` | 200 `OK`; 401, 403, 404 and 410 `GONE`; 500 or more `TRANSIENT`; anything else `PERMANENT` (408 and 429 included, as before). `GONE` turns the response into `AttemptOutcome.Gone`. |
+| How one confirmation is sent | `JsonHttp.presence(URI base, String path, Map<String,String> query, SyncStop stop)` | A straight line: build the `GET`, then `retry.run(() -> attempt(request), pause, stop)`, then `.presence()`. Same `HttpLimits.SYNC`, `RetryPolicy.SYNC` and stop guard as `get`. The body is not parsed. |
+| Which resource is asked for | `BloggerSource.presenceOf`, `WordPressSource.presenceOf` | **Blogger:** `GET /feeds/posts/default/<sourcePostId>?alt=json`, the feed's single-entry URI. **WordPress:** `GET /wp-json/wp/v2/posts/<sourcePostId>` (REST "retrieve a post"), with `_fields=id` to keep the body small. Neither platform documents the answers for a deleted or unpublished post (see **Basis** above). AC-CAT-59 fixes the requests, and AC-CAT-58 fixes how each answer is treated. |
+
+**Bounds.** At most **25 confirmations per site per sync** (`WithdrawalConfirmation.PER_SYNC`).
+- A normal reconcile has 0 to 2 unlisted posts, so it makes 0 to 2 extra requests, each well under a second.
+- A `PARTIAL` listing from a source failure mid-listing (or the page limit) can leave many posts unlisted. The cap holds it
+  to 25 requests, and if the source is still failing, the first `UNREACHABLE` answer ends the pass. So a failing source
+  costs **one** extra retry chain, at most 33 s, not 25 of them.
+- Worst case with no stop: 25 requests, each answered just inside 10 s, so about 4 minutes. That is the same kind of
+  pathological source Q18 accepts for listings.
+- After a stop: the pass checks the stop before each confirmation, and the retry loop checks it before each attempt and
+  pause. So a stop costs at most the attempt in flight (10 s), as for a page fetch.
+- Why 25: it is far above the deletions expected between daily reconciles, and small enough that a partial reconcile adds
+  seconds, not minutes. Ascending post ID order is deterministic. If more than 25 posts stay unlisted run after run (only
+  a site past the page limit, which none is), the same 25 are checked each time and the rest wait. That is accepted (Q23).
+
+**A stop during the pass.** The pass ends. Posts confirmed `GONE` before the stop stay withdrawn, and each such withdrawal
+is a complete unit. The rest are kept and counted as not confirmed. The outcome stays the listing's (`COMPLETED` or
+`PARTIAL`), and `markReconciled` follows the rule above. The listing had already ended, so the run isn't reported as
+`STOPPED`. The posts not reached are checked at the next reconcile.
+
+**Ports and fakes.** `BlogSource` gains `presenceOf`. The in-memory fake answers `PRESENT` unless scripted, records each
+request, and can be scripted per source post ID. Existing tests that expect `NO_LONGER_LISTED` withdrawals (AC-CAT-21,
+AC-CAT-24) script `GONE` for those posts. `SyncAllSites`'s `SITE_REMOVED` withdrawals and `NO_LONGER_PUBLIC` are
+unchanged: neither depends on a listing.
+
+**Planned changes to `docs/reference/lifecycle.md`** (same PR, `CLAUDE.md` definition of done item 5):
+- **5.1, units table:** a new row after "Sync | a page": "Sync (reconcile mode) | **a withdrawal confirmation** | One
+  `GET` for one unlisted post's own resource, with a page fetch's limits: up to 3 attempts of at most 10 s, 1 s and 2 s
+  apart, at most 16 MiB, and no attempt or pause once a stop is requested. If the source answers 401, 403, 404 or 410, the
+  post is withdrawn as one *post* unit. Any other answer keeps the post. At most 25 per site per sync, after a `COMPLETED` or
+  `PARTIAL` listing. The pass ends at the first answer that couldn't be obtained (retries exhausted or stopped)."
+- **5.1, first bullet after the table:** replace "and in `RECONCILE` mode neither the withdrawal of unlisted posts nor
+  `markReconciled` happens." with "and in `RECONCILE` mode no withdrawal confirmation is made, no unlisted post is
+  withdrawn, and `markReconciled` doesn't happen. A `PARTIAL` reconcile, unlike a stopped one, does confirm its unlisted
+  posts (catalog.md 3.9)."
+- **5.1, paragraph after the table:** add "The stop is also checked before each withdrawal confirmation. A stop during the
+  confirmation pass ends it: posts already confirmed gone stay withdrawn, the rest are kept, and the site keeps its listing's
+  outcome."
+- **9, failure modes:** in the "transient source failure", "response over 16 MiB" and "keeps reporting more pages" rows,
+  replace "nothing withdrawn" with "only unlisted posts the source confirms gone (401, 403, 404 or 410) are withdrawn, at
+  most 25 checked". Add a phase 4 row: "A Blogger page shorter than 150 entries, or an empty one, while the reported total says
+  more | A full listing keeps paging from the next start-index. An empty page before the total is `SourceUnavailable`, so
+  the run is `PARTIAL`. Unlisted posts are withdrawn only when confirmed gone. | As target. | 4".
+- **10:** a "Settled in phase 4 (approved by the owner 2026-12-04; catalog.md 3.8 and 3.9, ADR 0016)" table: unlisted
+  posts are confirmed before withdrawal on every reconcile (401, 403, 404 or 410 means gone, anything else keeps the post); at most 25 confirmations per site per sync; the pass ends at the first
+  unobtainable answer; a full Blogger listing follows the reported total; the incremental listing is unchanged.
+- **1, 3, 4, 6, 7:** no change. No thread, exit path or wait bound changes. A confirmation costs at most the attempt in
+  flight after a stop, like a page fetch, which is within the job's 10 s shutdown bound.
+
 ## 4. Domain events
 
 Domain events live in `catalog.domain`. They are raised by `Post` and **published only after the
@@ -340,10 +522,14 @@ the catalog. Delivery is in-process and at most once, so `search` will need a re
   - `ChangeOrder` is `OLDEST_FIRST`. Verified: `orderby=modified&order=asc` returned all 20 posts in ascending `modified_gmt` order.
   - `modified_after` must carry an explicit UTC offset, e.g. `2026-09-20T05:00:00Z`. Verified: without a zone suffix, WordPress compares against the site's **local** time (the site is UTC+12). With `Z` or `+00:00`, it compares correctly as UTC.
   - *Optional adapter guidance, not a domain rule:* add `_fields=id,date_gmt,modified_gmt,link,status,type,title,content,tags` to shrink responses. Do the same with `_fields=id,name` on the tag lookup. If used, an adapter test must show that every field the mapping needs is still requested.
-- **Blogger** (`blog.elegant-solutions.london`): `GET /feeds/posts/default?alt=json&max-results=150&start-index=N[&updated-min=…&orderby=updated]`. `start-index` is 1-based and advances by the number of entries received. Paging stops when a page has fewer than 150 entries, the `entry` key is absent, or `start-index > openSearch$totalResults`. The source post ID is the digits after `.post-`. Tags come from `category[].term`. `updated-min` is sent as RFC 3339 with an explicit offset.
+- **Blogger** (`blog.elegant-solutions.london`): `GET /feeds/posts/default?alt=json&max-results=150&start-index=N[&updated-min=…&orderby=updated]`. `start-index` is 1-based and advances by the number of entries received. (Phase 4, 3.8) With a usable `openSearch$totalResults`, a **full listing** stops once the entries read reach the total; a short page doesn't stop it, and an empty page before the total is a stalled listing (`SourceUnavailable`). A **changes listing** (`updated-min`) also stops at a page of fewer than 150 entries or with no `entry` key, as before. Without a usable total, both stop at a short or empty page. The source post ID is the digits after `.post-`. Tags come from `category[].term`. `updated-min` is sent as RFC 3339 with an explicit offset.
   - Title: honour `title.type`. If it is `html` or `xhtml`, strip markup and decode entities. If it is `text` or missing, keep `title.$t` verbatim. All 209 real entries are `type: text` (AC-CAT-6).
   - `ChangeOrder` is `NEWEST_FIRST`. Verified: with `orderby=updated` the first of 150 entries was from 2026-04-13 and the last from 2010-01-19. So the Blogger checkpoint advances only after the final page of a complete sync (AC-CAT-4, AC-CAT-19).
   - Body source (owner decision, Q1, option (a)): the owner switches the site feed to *Full*, so `/feeds/posts/default` carries `content.$t`, which goes through text extraction with completeness `FULL`. Until then, or whenever an entry has no `content`, the snapshot carries the `summary` with completeness `SUMMARY`. Such posts upgrade through AC-CAT-14. No page scraping and no Blogger API v3.
+- **Withdrawal confirmation (phase 4, 3.9):** Blogger `GET /feeds/posts/default/<sourcePostId>?alt=json`; WordPress
+  `GET /wp-json/wp/v2/posts/<sourcePostId>?_fields=id`. 401, 403, 404 or 410 means `GONE`, 200 means `PRESENT`, and the
+  body isn't read. Neither platform documents its answers for a deleted or unpublished post; our WireMock ACs fix how each
+  answer is treated.
 - **Post images (phase 2, both platforms):** image extraction reads only the content field (WordPress `content.rendered`, Blogger `content.$t`). Those fields hold only the post content, so navigation, headers and sidebars are excluded by construction. A Blogger `summary.$t` yields no images (3.6).
 
 ## 7. Acceptance criteria
@@ -464,14 +650,15 @@ Then no posts change, the checkpoint is unchanged, and the outcome is `FAILED`.
 ### Reconcile and withdrawal
 
 **AC-CAT-21: A complete reconcile withdraws posts that are no longer listed.**
-Given stored posts `sounie-wp:1`, `sounie-wp:2` and `sounie-wp:3`, and a source that now lists only 1 and 3,
+Given stored posts `sounie-wp:1`, `sounie-wp:2` and `sounie-wp:3`, and a source that now lists only 1 and 3 and (phase 4) confirms 2 `GONE`,
 When `SyncSite(sounie-wp, RECONCILE)` completes,
-Then `sounie-wp:2` is deleted, one `PostWithdrawn(reason = NO_LONGER_LISTED)` is published, and `lastReconciledAt` is set.
+Then `sounie-wp:2` is deleted, one `PostWithdrawn(reason = NO_LONGER_LISTED)` is published, and `lastReconciledAt` is set. (Phase 4: if the source doesn't confirm 2 gone, AC-CAT-55 applies.)
 
 **AC-CAT-22: A reconcile that is incomplete or empty withdraws nothing.**
-Given stored posts for a site, and a reconcile that either (a) ends `PARTIAL` or `FAILED`, or (b) completes but lists zero entries,
+Given stored posts for a site, and a reconcile that either (a) ends `FAILED`, or (b) completes but lists zero entries,
 When it finishes,
-Then no post is withdrawn, `lastReconciledAt` is not updated, and in case (b) the report carries the warning `EMPTY_LISTING_WITHDRAWALS_SUPPRESSED`.
+Then no post is withdrawn, no withdrawal confirmation is requested, `lastReconciledAt` is not updated, and in case (b) the report carries the warning `EMPTY_LISTING_WITHDRAWALS_SUPPRESSED`.
+(Phase 4: a reconcile that ends `PARTIAL` no longer withdraws nothing. It withdraws only unlisted posts confirmed `GONE`, and `lastReconciledAt` is still not updated; see AC-CAT-56.)
 
 **AC-CAT-23: Malformed entries protect against withdrawal.**
 Given stored post `sounie-wp:2` and a complete reconcile in which the entry for source post ID `2` is malformed,
@@ -646,13 +833,13 @@ Then the result is that `Succeeded`, the supplier was called 3 times, and the pa
 And `Transient` × 3 gives the last `Transient` after pauses [1 s, 2 s]; `Permanent` first gives that `Permanent` after 1 call and no pause; `Succeeded` first gives 1 call and no pause.
 And a policy of 5 attempts, 1 s and cap 4 s pauses [1 s, 2 s, 4 s, 4 s] when every attempt is `Transient`; a policy of 1 attempt never pauses.
 And constructing a policy with 0 attempts, a negative first pause, or a cap below the first pause is rejected; so is `HttpLimits` with a zero or negative timeout or a size limit below 1.
-And `ResponseStatus` maps 200 to `OK`; 500, 503 and 599 to `TRANSIENT`; and 201, 204, 301, 400, 404, 408, 429 and 499 to `PERMANENT`.
+And `ResponseStatus` maps 200 to `OK`; 500, 503 and 599 to `TRANSIENT`; and 201, 204, 301, 400, 404, 408, 429 and 499 to `PERMANENT`. (Phase 4: 401, 403, 404 and 410 map to `GONE` instead, and a listing request treats `GONE` exactly as `PERMANENT`; AC-CAT-58.)
 And `Stopped` is final: `orElseRetry` returns it without calling the retry, and `body()` throws `SourceUnavailable` containing "not retried: stop requested".
 
 **AC-CAT-49: A sync stops at the page limit as `PARTIAL`, never `COMPLETED`.** (application, fake `BlogSource` that always reports a next page; `PageLimit` itself is unit tested)
 Given an oldest-first site with stored post `sounie-wp:1`, a `RECONCILE`-mode sync, and a source whose every page holds one other entry and reports a next page,
 When the site is synced,
-Then exactly 50 pages are fetched and handled, no 51st is requested, the outcome is `PARTIAL` with an error naming the page limit of 50 pages, `sounie-wp:1` is not withdrawn, `lastReconciledAt` is unchanged, and the checkpoint is at page 50's greatest `updatedAt`.
+Then exactly 50 pages are fetched and handled, no 51st is requested, the outcome is `PARTIAL` with an error naming the page limit of 50 pages, `sounie-wp:1` is not withdrawn (phase 4: the fake answers `PRESENT` to its confirmation), `lastReconciledAt` is unchanged, and the checkpoint is at page 50's greatest `updatedAt`.
 And a source of exactly 50 pages whose 50th has no next page `COMPLETES` (boundary).
 And `PageLimit.beforeFetch` allows 0 to 49 pages fetched and throws `PageLimitReached` at 50; `new PageLimit(0)` is rejected.
 
@@ -665,6 +852,91 @@ And given a stop already requested before the first attempt, no attempt and no p
 And given a stop requested during a first attempt that then `Succeeded` (or is `Permanent`), that outcome is returned unchanged: the stop only prevents retries and new attempts.
 And (adapter) given an endpoint that always answers 503 and a stop requested after the first request, `JsonHttp.get` makes exactly 1 request, records no pause and throws `SourceUnavailable` "… (not retried: stop requested)".
 And (application, existing fakes) `SyncRun` passes its own `SyncStop` to `BlogSource.fetch`: a fake source records the stop it was given, and it is the one passed to `SyncSite.run`. What the run then reports follows AC-CAT-18 to AC-CAT-20 (`FAILED` on the first page, otherwise `PARTIAL`; nothing withdrawn).
+
+### Short Blogger page (server robustness phase 4, 3.8)
+
+Adapter ACs run `BloggerSource` against WireMock (stubs per `start-index`, `Fixtures.bloggerFeed(total, startIndex,
+firstNumber, count)`), with `SyncStop.NEVER`. Rule-level cases are unit tests of `PagingRule`; what the sync does with a
+`SourceUnavailable` is already covered by AC-CAT-19, AC-CAT-20 and AC-CAT-22 and is not repeated.
+
+**AC-CAT-51: A short page doesn't end a full Blogger listing while the reported total says more remain.** (adapter, plus unit on `EmptyPageStalls`)
+Given no `changedSince`, a feed whose page at `start-index=1` holds 100 entries and reports `openSearch$totalResults: 209`, and whose page at `start-index=101` holds 109 entries and reports 209,
+When every page is fetched,
+Then requests are made at `start-index=1` and `start-index=101` (advanced by the 100 entries received, not by 150), no third request is made, and 209 distinct entries are returned.
+And given a single page at `start-index=1` holding 2 entries and reporting 209 (the recorded feed), `fetch` returns a next page at `start-index=3`.
+And (unit) `EmptyPageStalls(KnownTotal(209)).hasMore(100, 100)` is true and `hasMore(209, 59)` is false: for a non-empty page it gives the wrapped rule's answer.
+
+**AC-CAT-52: An empty page before the reported total is reached makes the Blogger source unavailable.** (adapter, plus unit on `EmptyPageStalls`)
+Given no `changedSince`, a feed whose page at `start-index=1` holds 150 entries and reports 209, and whose page at `start-index=151` has no `entry` key and reports 209,
+When the page at `start-index=151` is fetched,
+Then `SourceUnavailable` is thrown saying the feed returned no entries at start-index 151 before its reported total was reached, after exactly one request for that page (no retry, no second request for 151).
+And the same holds when that page has `"entry": []`.
+And given the page at `start-index=1` is empty and reports 5, the first fetch throws `SourceUnavailable` (so the sync is `FAILED`, AC-CAT-20).
+And (unit) `EmptyPageStalls(KnownTotal(209)).hasMore(150, 0)` throws `SourceUnavailable`; `EmptyPageStalls(KnownTotal(0)).hasMore(0, 0)` and `EmptyPageStalls(UntilShortPage(150)).hasMore(150, 0)` are false and throw nothing.
+And what the sync does with it is the usual handling: `PARTIAL` (or `FAILED` on the first page), checkpoint unchanged, `lastReconciledAt` unchanged (AC-CAT-19, AC-CAT-20). A `PARTIAL` reconcile withdraws only unlisted posts confirmed gone (AC-CAT-56).
+
+**AC-CAT-53: Each page's own reported total decides when a full Blogger listing ends.** (adapter)
+Given no `changedSince` and a single page at `start-index=1` that holds exactly 150 entries and reports 150, when every page is fetched, then exactly one request is made (boundary: the total is reached by a full page).
+And given page 1 holds 150 entries reporting 209, page 2 (`start-index=151`) holds 59 reporting **220**, and page 3 (`start-index=210`) holds 11 reporting 220, then three requests are made and 220 entries are returned (a growing total is followed).
+And given page 1 holds 150 entries reporting 209, and page 2 holds 30 entries reporting **180**, then no third request is made and 180 entries are returned (a shrinking total that is reached ends the listing).
+And given no usable total (missing, empty or `many`), a full listing still pages until a short or empty page, and an empty page then ends it without error (3.4, unchanged).
+And AC-CAT-3 (total 0, no `entry` key: one request) and AC-CAT-4 (209: requests at 1 and 151 only) still hold.
+
+**AC-CAT-54: A Blogger changes listing still ends at a short or empty page.** (adapter, one wiring test each)
+Given `changedSince` present and a page at `start-index=1` that holds 2 entries and reports `openSearch$totalResults: 209`,
+When it is fetched,
+Then it has no next page and exactly one request is made (behaviour unchanged, Q19).
+And given `changedSince` present and a page with no `entry` key reporting 209, it has no next page and no exception is thrown.
+
+### Confirmed withdrawals (server robustness phase 4, 3.9, ADR 0016)
+
+AC-CAT-55 to AC-CAT-57 are application tests with the in-memory fakes. The fake `BlogSource` answers `presenceOf` per
+source post ID (`PRESENT` unless scripted) and records every request. AC-CAT-58 and AC-CAT-59 are unit and adapter tests
+(WireMock, recording `Pause`, short limits as in 3.7).
+
+**AC-CAT-55: A complete reconcile withdraws an unlisted post only when the source confirms it gone.** (application)
+Given stored posts `sounie-wp:1` to `sounie-wp:5`, a `RECONCILE` whose listing `COMPLETES` with only 1 and 3, and a source that answers 2 `GONE`, 4 `PRESENT` and 5 `UNCONFIRMED`,
+When the site is synced,
+Then confirmations are requested for exactly 2, 4 and 5, in that order, and none for the listed posts 1 and 3.
+And only `sounie-wp:2` is withdrawn (one `PostWithdrawn(NO_LONGER_LISTED)`, report `withdrawn = 1`), while 4 and 5 are kept.
+And the report carries one `UNLISTED_POSTS_NOT_CONFIRMED` warning counting 1 (post 5); post 4, confirmed present, raises no warning.
+And `lastReconciledAt` is set (the listing was complete).
+And given every unlisted post is confirmed `PRESENT` (an offset shift hid a live post, Q21), nothing is withdrawn and there is no warning.
+
+**AC-CAT-56: A partial reconcile also withdraws unlisted posts confirmed gone, and only those.** (application)
+Given a newest-first site with checkpoint C and stored posts 1, 2 and 3, a `RECONCILE` whose page 1 lists 1 and whose page 2 fails with `SourceUnavailable` (for example a stalled listing, AC-CAT-52), and a source that answers 2 `GONE` and 3 `PRESENT`,
+When the site is synced,
+Then the outcome is `PARTIAL` with the error, `sounie-wp:2` is withdrawn with `NO_LONGER_LISTED`, 3 is kept, the checkpoint stays C, and `lastReconciledAt` is unchanged.
+And when the reconcile ends `FAILED` (page 1 fails), or `STOPPED` (a stop before page 2), or its listing is suppressed (zero entries, or an unidentified malformed entry, AC-CAT-23), no confirmation is requested and nothing is withdrawn.
+And an `INCREMENTAL` sync, a refresh, and a first sync with no checkpoint request no confirmation (AC-CAT-42 unchanged).
+
+**AC-CAT-57: The confirmation pass is bounded.** (application, `WithdrawalConfirmation` with the production cap, plus a small-cap unit test)
+Given a `PARTIAL` reconcile that leaves 30 stored posts unlisted, all of them `PRESENT`,
+When the site is synced,
+Then exactly 25 confirmations are requested (`PER_SYNC`), for the 25 lowest post IDs in ascending order, nothing is withdrawn, and the `UNLISTED_POSTS_NOT_CONFIRMED` warning counts 5.
+And given unlisted posts 2, 3 and 4 where 2 answers `UNREACHABLE`, exactly one confirmation is requested, nothing is withdrawn, and the warning counts 3.
+And given 2 `UNCONFIRMED` and 3 `GONE`, both are requested: 3 is withdrawn and 2 is kept (an `UNCONFIRMED` answer doesn't end the pass).
+And given unlisted posts 2 (`GONE`), 3 and 4, with a stop requested after the first confirmation, only 2 is requested and withdrawn, 3 and 4 are kept and counted as not confirmed, and the outcome stays the listing's (`COMPLETED`, with `lastReconciledAt` set).
+And constructing `WithdrawalConfirmation` with a cap of 0 is rejected.
+
+**AC-CAT-58: An HTTP answer becomes a post presence.** (unit on `ResponseStatus`, `AttemptOutcome` and `PostPresence`; adapter on `JsonHttp.presence`)
+Given `ResponseStatus`, then 401, 403, 404 and 410 are `GONE`, 200 is `OK`, 500 and 503 are `TRANSIENT`, and 400, 402, 405, 408 and 429 are `PERMANENT`.
+And `presence()` gives `PRESENT` for `Succeeded`, `GONE` for `Gone`, `UNCONFIRMED` for `Permanent`, and `UNREACHABLE` for `Transient` and `Stopped`. `Gone` is final: `orElseRetry` doesn't call the retry. Its `body()` throws `SourceUnavailable` naming the status.
+And `PostPresence.GONE.settle(withdraw)` runs `withdraw`, while the other three don't. Only `UNREACHABLE.endsPass()` is true.
+And (adapter) against WireMock, `JsonHttp.presence` returns:
+- `PRESENT` for a 200, after 1 request;
+- `GONE` for each of 401, 403, 404 and 410, after 1 request with no pause;
+- `GONE` after 503, 503, 404: 3 requests, pauses [1 s, 2 s];
+- `UNREACHABLE` for 503 every time: 3 requests;
+- `UNCONFIRMED` for a 400 or a 429, after 1 request;
+- `UNCONFIRMED` for a 200 body over the size limit;
+- `UNREACHABLE` with no request when the stop is already requested.
+And a 401, 403, 404 or 410 on a **listing** request (`JsonHttp.get`) is still `SourceUnavailable` naming the status, after exactly 1 request and without "after 3 attempts" (AC-CAT-46 unchanged).
+
+**AC-CAT-59: Each source confirms a post at its own resource.** (adapter, one wiring test per source and answer)
+Given the Blogger source, when `presenceOf(elegant, 371460637286630063, NEVER)` is called, then exactly one `GET /feeds/posts/default/371460637286630063` with `alt=json` is made; a 404 gives `GONE` and a 200 gives `PRESENT`.
+And given the WordPress source, when `presenceOf(sounie-wp, 123, NEVER)` is called, then exactly one `GET /wp-json/wp/v2/posts/123` with `_fields=id` is made, with no tag lookup; a 404 gives `GONE`, a 401 (for example a draft or private post) gives `GONE`, and a 200 gives `PRESENT`.
+(The status mapping is tested once, in AC-CAT-58; these tests check only the request and its wiring.)
 
 ## 8. Decisions and open questions
 
@@ -738,4 +1010,34 @@ And (application, existing fakes) `SyncRun` passes its own `SyncStop` to `BlogSo
   The attempt timeout, retry policy, size limit and page limit still bound a misbehaving source, and a refresh keeps its
   5 s timebox, which the stop-aware retries now enforce to within one attempt. A pathological source that answers each
   request just inside 10 s for 50 pages could hold a scheduled run for minutes. That is accepted.
+- **Q19 (resolved 2026-12-04, owner; server robustness phase 4): the Blogger changes listing is unchanged.** A short page
+  still ends a changes listing (3.8). No withdrawal can follow from one, and a missed older change is caught by the next
+  reconcile within 24 hours. Whether `openSearch$totalResults` counts only the entries matching `updated-min` isn't
+  documented. If it counts the whole blog, following it would request empty pages and make every incremental sync
+  `PARTIAL`.
+- **Q20 (resolved 2026-12-04, owner): a total that over-reports for good → confirm unlisted posts on every full
+  reconcile.** Owner: "If we can detect that a post has been withdrawn then we should respect that and remove it from our
+  local index". Option chosen: "Confirm unlisted posts", applied to every reconcile whose listing is `COMPLETED` or
+  `PARTIAL` (the one-rule design, 3.9, ADR 0016). Each stored post a reconcile didn't list is checked at its own resource.
+  401, 403, 404 or 410 withdraws it (Q22), and anything else keeps it. So a Blogger reconcile that always stalls still
+  honours deletions, though it is never marked reconciled.
+- **Q21 (resolved 2026-12-04, owner: closed by Q20's one rule): offset shifts during a reconcile.** Paging by
+  `start-index` can skip an entry if a post is deleted, or moved to the front by an update, while a full listing is read.
+  The skipped post is confirmed `PRESENT` and kept, so paging needs no change (AC-CAT-55).
+- **Q22 (resolved 2026-12-04, owner): 401 and 403 mean gone, for confirmations only.** Owner: "401 or 403 should be
+  treated as a signal that the post should no longer be searchable." `ResponseStatus.GONE` covers 401, 403, 404 and 410.
+  A confirmation reads it as `PostPresence.GONE`, and a listing request reads it as a permanent failure
+  (`SourceUnavailable`), so AC-CAT-46 is unchanged (3.9, AC-CAT-58).
+  - Basis: neither platform documents what its single-post resource returns for a deleted or unpublished post.
+  - So the endpoints (Blogger `/feeds/posts/default/<id>?alt=json`, WordPress `/wp-json/wp/v2/posts/<id>?_fields=id`) are
+    used without a documented contract, and our own WireMock ACs fix how each answer is treated.
+- **Q23 (resolved 2026-12-04, owner): the confirmation bounds are accepted.**
+  - At most **25 confirmations per site per sync**, in ascending post ID order.
+  - The pass ends at the first `UNREACHABLE` answer, so a source that just failed costs one more retry chain (at most
+    33 s), not 25.
+  - Posts not confirmed either way are kept, reported in one warning, and checked again at the next reconcile.
+  - A `PARTIAL` reconcile caused by a failing source still makes its first confirmation.
+  - Above 25 unlisted posts per run, the same 25 are checked each time. Only a site past the page limit could hit this,
+    and none is.
+  All are constants, like phase 3's.
 - **Q13 (note for phase 3, not a catalog question):** a tracking pixel without declared `width`/`height` cannot be detected without fetching it. Phase 3's `ImageSource` should drop decoded images smaller than 64 px on either side.
