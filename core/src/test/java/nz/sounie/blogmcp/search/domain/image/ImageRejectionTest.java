@@ -41,4 +41,11 @@ class ImageRejectionTest {
     assertThat(ImageRejection.ADDRESS_NOT_PERMITTED.explanation())
         .startsWith("its host's address is not one this server may fetch");
   }
+
+  @Test
+  @DisplayName("AC-SRCH-88: UNKNOWN_HOST says the host name does not resolve")
+  void unknown_host_explains_that_the_name_does_not_resolve() {
+    assertThat(ImageRejection.UNKNOWN_HOST.explanation())
+        .isEqualTo("its host name does not resolve");
+  }
 }

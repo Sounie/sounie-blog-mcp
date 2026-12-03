@@ -116,7 +116,7 @@ class HttpImageSourceTest {
         .resolving("blog.example", "127.0.0.1");
   }
 
-  private HttpImageSource source(FixedHostResolver resolver) {
+  private HttpImageSource source(HostResolver resolver) {
     return new HttpImageSource(
         new PrintStream(stderr, true, UTF_8),
         resolver,
@@ -620,13 +620,85 @@ class HttpImageSourceTest {
     }
 
     @Test
-    @DisplayName("AC-SRCH-85: a host that does not resolve is unavailable")
-    void an_unresolvable_host_is_unavailable() {
+    @DisplayName(
+        "AC-SRCH-88: a query image whose host does not resolve is UNKNOWN_HOST, with no post"
+            + " host resolved and nothing written")
+    void an_unresolvable_host_is_refused() {
+      FixedHostResolver resolver = resolver();
+
       ImageFetch fetch =
-          new QueryImageLoader(source(resolver())).fetch(URI.create("https://gone.example/q.png"));
+          new QueryImageLoader(source(resolver)).fetch(URI.create("https://gone.example/a.png"));
+
+      assertRejected(fetch, ImageRejection.UNKNOWN_HOST);
+      assertThat(resolver.resolvedHosts()).containsExactly("gone.example");
+      assertThat(stderrLines()).isEmpty();
+    }
+  }
+
+  /**
+   * AC-SRCH-87: an image host (or redirect target) that does not resolve settles the image as
+   * {@code UNKNOWN_HOST}, but only while the post's own host resolves (search.md 3.9). The {@code
+   * Rejected} to {@code Skipped} mapping is AC-SRCH-71's and is not repeated here.
+   */
+  @Nested
+  class UnresolvableImageHosts {
+
+    private static final URI GONE_IMAGE = URI.create("https://gone.example/a.jpg");
+
+    @Test
+    @DisplayName(
+        "AC-SRCH-87: an image whose host does not resolve is UNKNOWN_HOST, with no request and one"
+            + " stderr line")
+    void an_unresolvable_image_host_is_rejected() {
+      ImageFetch fetch = source(resolver()).fetch(GONE_IMAGE, LOOPBACK_POST);
+
+      assertRejected(fetch, ImageRejection.UNKNOWN_HOST);
+      assertNoRequestSent();
+      assertThat(stderrLines())
+          .containsExactly("search: image https://gone.example/a.jpg skipped: UNKNOWN_HOST");
+    }
+
+    @Test
+    @DisplayName(
+        "AC-SRCH-87: a redirect to a host that does not resolve is UNKNOWN_HOST; the target gets"
+            + " no request")
+    void a_redirect_to_an_unresolvable_host_is_rejected() {
+      redirect("/a.png", "https://gone.example:" + server.getHttpsPort() + "/b.jpg");
+      FixedHostResolver resolver = resolver();
+
+      ImageFetch fetch = fetch("/a.png", LOOPBACK_POST, resolver);
+
+      assertRejected(fetch, ImageRejection.UNKNOWN_HOST);
+      assertThat(resolver.resolvedHosts())
+          .containsExactly("localhost", "localhost", "gone.example");
+      server.verify(0, getRequestedFor(urlEqualTo("/b.jpg")));
+    }
+
+    @Test
+    @DisplayName(
+        "AC-SRCH-87: when the post's host does not resolve either, the image stays unavailable")
+    void an_unresolvable_post_host_keeps_the_image_unavailable() {
+      ImageFetch fetch =
+          source(resolver()).fetch(GONE_IMAGE, URI.create("https://also-gone.example/p"));
 
       assertThat(fetch).isInstanceOf(ImageFetch.Unavailable.class);
-      assertThat(stderrLines()).isEmpty();
+      assertThat(stderrLines()).hasSize(1);
+      assertThat(stderrLines().getFirst())
+          .startsWith("search: image https://gone.example/a.jpg unavailable, will retry: ");
+    }
+
+    @Test
+    @DisplayName(
+        "AC-SRCH-87: with the system resolver, an image on a reserved .invalid host is"
+            + " UNKNOWN_HOST")
+    void the_system_resolver_rejects_a_reserved_invalid_host() {
+      // RFC 6761: names under .invalid never resolve; the post host localhost always does.
+      ImageFetch fetch =
+          source(HostResolver.system())
+              .fetch(URI.create("https://gone.invalid/a.jpg"), LOOPBACK_POST);
+
+      assertRejected(fetch, ImageRejection.UNKNOWN_HOST);
+      assertNoRequestSent();
     }
   }
 

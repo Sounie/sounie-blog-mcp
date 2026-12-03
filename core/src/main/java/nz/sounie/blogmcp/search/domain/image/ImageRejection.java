@@ -23,7 +23,13 @@ public enum ImageRejection {
   /** The bytes cannot be decoded as an image. */
   UNDECODABLE("it cannot be read as a JPEG, PNG or GIF image"),
   /** A decoded side is under 64 pixels. */
-  TOO_SMALL("it is smaller than 64 pixels on a side");
+  TOO_SMALL("it is smaller than 64 pixels on a side"),
+  /**
+   * The host of the image URL, or of a redirect target, does not resolve, while the post's own host
+   * does (search.md 3.9).
+   */
+  // red step: explanation left blank for the implementer (AC-SRCH-88)
+  UNKNOWN_HOST("");
 
   private final String explanation;
 
