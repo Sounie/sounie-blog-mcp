@@ -55,17 +55,20 @@ public final class Main {
             System.err,
             stop,
             escalation);
+    ExecutorJobTimer timer = new ExecutorJobTimer();
+    // Each search asks for a coalesced, timeboxed refresh on the job thread (app.md 3.12).
+    RefreshRequests refreshes = wiring.refreshesOn(timer);
     BlogMcpTools textTools =
         new BlogMcpTools(
             wiring.searchPosts(),
             wiring.getPost(),
             siteChoices(configuration),
             System.err,
-            escalation);
+            escalation,
+            refreshes::request);
     // find_posts_like_image only for a provider that can embed images (app.md 3.9).
     BlogMcpTools tools =
         wiring.findPostsLikeImage().map(textTools::withImageSearch).orElse(textTools);
-    ExecutorJobTimer timer = new ExecutorJobTimer();
     // The server is started after the hook is registered, so a signal can never miss the hook;
     // until the server has started there is nothing to close.
     AtomicReference<Runnable> closeServer = new AtomicReference<>(() -> {});
@@ -93,7 +96,7 @@ public final class Main {
             parent -> ParentWatch.start(parent, session),
             () ->
                 System.err.println("blog-mcp: no parent process; running without a parent watch"));
-    wiring.schedule(timer, configuration.syncInterval());
+    refreshes.schedule(configuration.syncInterval());
 
     ExitTrigger trigger = session.await();
     sequence.run();

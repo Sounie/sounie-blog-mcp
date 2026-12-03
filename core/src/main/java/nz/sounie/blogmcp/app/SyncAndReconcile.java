@@ -11,7 +11,8 @@ import nz.sounie.blogmcp.catalog.application.SyncStop;
 /**
  * One background run of steps, in sequence on one thread (app.md 3.4). The startup run reconciles,
  * syncs in the startup mode, then reconciles; every later (scheduled) run syncs {@code
- * INCREMENTAL}, then reconciles. Each step's failure ({@code RuntimeException} or {@code Error}) is
+ * INCREMENTAL}, then reconciles. A refresh run (app.md 3.12) is one refresh step, on request, and
+ * leaves that order unchanged. Each step's failure ({@code RuntimeException} or {@code Error}) is
  * caught, escalated and logged, and the next step still runs (app.md 3.11).
  */
 public final class SyncAndReconcile implements Runnable {
@@ -22,6 +23,7 @@ public final class SyncAndReconcile implements Runnable {
   private final StopRequest stop;
   private final PrintStream errors;
   private final Consumer<Throwable> escalation;
+  private final Consumer<SyncStop> refresh;
   private final List<Step> scheduledRun;
   private final AtomicReference<List<Step>> nextRun;
 
@@ -63,18 +65,7 @@ public final class SyncAndReconcile implements Runnable {
       StopRequest stop,
       Consumer<Throwable> escalation,
       PrintStream errors) {
-    Objects.requireNonNull(sync, "sync");
-    this.escalation = Objects.requireNonNull(escalation, "escalation");
-    Objects.requireNonNull(firstRunMode, "firstRunMode");
-    Step reconcileStep = new Step("reconcile", Objects.requireNonNull(reconcile, "reconcile"));
-    this.stop = Objects.requireNonNull(stop, "stop");
-    this.errors = Objects.requireNonNull(errors, "errors");
-    this.scheduledRun =
-        List.of(new Step("sync", () -> sync.accept(SyncMode.INCREMENTAL)), reconcileStep);
-    this.nextRun =
-        new AtomicReference<>(
-            List.of(
-                reconcileStep, new Step("sync", () -> sync.accept(firstRunMode)), reconcileStep));
+    this(sync, timebox -> {}, reconcile, firstRunMode, stop, escalation, errors);
   }
 
   /**
@@ -91,7 +82,19 @@ public final class SyncAndReconcile implements Runnable {
       StopRequest stop,
       Consumer<Throwable> escalation,
       PrintStream errors) {
-    this(sync, reconcile, firstRunMode, stop, escalation, errors);
+    Objects.requireNonNull(sync, "sync");
+    this.refresh = Objects.requireNonNull(refresh, "refresh");
+    this.escalation = Objects.requireNonNull(escalation, "escalation");
+    Objects.requireNonNull(firstRunMode, "firstRunMode");
+    Step reconcileStep = new Step("reconcile", Objects.requireNonNull(reconcile, "reconcile"));
+    this.stop = Objects.requireNonNull(stop, "stop");
+    this.errors = Objects.requireNonNull(errors, "errors");
+    this.scheduledRun =
+        List.of(new Step("sync", () -> sync.accept(SyncMode.INCREMENTAL)), reconcileStep);
+    this.nextRun =
+        new AtomicReference<>(
+            List.of(
+                reconcileStep, new Step("sync", () -> sync.accept(firstRunMode)), reconcileStep));
   }
 
   /**
@@ -100,15 +103,17 @@ public final class SyncAndReconcile implements Runnable {
    * next.
    */
   public void refresh(SyncStop timebox) {
-    throw new UnsupportedOperationException("not implemented yet: phase 6, AC-APP-77");
+    runSteps(List.of(new Step("refresh", () -> refresh.accept(timebox))));
   }
 
   /** Runs this run's steps in turn; once a stop is requested, no further step starts. */
   @Override
   public void run() {
-    nextRun.getAndSet(scheduledRun).stream()
-        .takeWhile(step -> !stop.stopRequested())
-        .forEach(this::isolated);
+    runSteps(nextRun.getAndSet(scheduledRun));
+  }
+
+  private void runSteps(List<Step> steps) {
+    steps.stream().takeWhile(step -> !stop.stopRequested()).forEach(this::isolated);
   }
 
   /**

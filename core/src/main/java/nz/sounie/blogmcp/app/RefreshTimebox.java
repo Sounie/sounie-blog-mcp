@@ -2,6 +2,7 @@ package nz.sounie.blogmcp.app;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import nz.sounie.blogmcp.catalog.application.SyncStop;
 
 /**
@@ -14,7 +15,15 @@ final class RefreshTimebox implements SyncStop {
   /** How long a refresh may run before it stops at its next unit boundary. */
   static final Duration BUDGET = Duration.ofSeconds(5);
 
-  private RefreshTimebox() {}
+  private final Clock clock;
+  private final Instant end;
+  private final StopRequest stop;
+
+  private RefreshTimebox(Clock clock, Instant end, StopRequest stop) {
+    this.clock = clock;
+    this.end = end;
+    this.stop = stop;
+  }
 
   /**
    * A timebox that starts now, by the clock.
@@ -22,11 +31,11 @@ final class RefreshTimebox implements SyncStop {
    * @param stop the app's stop request, which also ends the timebox
    */
   static RefreshTimebox start(Clock clock, StopRequest stop) {
-    throw new UnsupportedOperationException("not implemented yet: phase 6, AC-APP-76");
+    return new RefreshTimebox(clock, clock.instant().plus(BUDGET), stop);
   }
 
   @Override
   public boolean stopRequested() {
-    throw new UnsupportedOperationException("not implemented yet: phase 6, AC-APP-76");
+    return stop.stopRequested() || !clock.instant().isBefore(end);
   }
 }

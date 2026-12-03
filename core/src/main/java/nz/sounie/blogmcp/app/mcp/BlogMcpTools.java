@@ -35,6 +35,7 @@ public final class BlogMcpTools {
   private final SiteChoices sites;
   private final PrintStream errors;
   private final Consumer<Throwable> escalation;
+  private final Runnable refreshRequest;
   private final ToolFailures failures;
   private final McpJsonMapper mapper = McpJsonDefaults.getMapper();
 
@@ -58,7 +59,7 @@ public final class BlogMcpTools {
       SiteChoices sites,
       PrintStream errors,
       Consumer<Throwable> escalation) {
-    this(searchPosts, getPost, Optional.empty(), sites, errors, escalation);
+    this(searchPosts, getPost, sites, errors, escalation, () -> {});
   }
 
   /**
@@ -75,8 +76,7 @@ public final class BlogMcpTools {
       PrintStream errors,
       Consumer<Throwable> escalation,
       Runnable refreshRequest) {
-    // Not implemented yet (phase 6, AC-APP-79): the refresh request is not made.
-    this(searchPosts, getPost, Optional.empty(), sites, errors, escalation);
+    this(searchPosts, getPost, Optional.empty(), sites, errors, escalation, refreshRequest);
   }
 
   private BlogMcpTools(
@@ -85,13 +85,15 @@ public final class BlogMcpTools {
       Optional<FindPostsLikeImage> findPostsLikeImage,
       SiteChoices sites,
       PrintStream errors,
-      Consumer<Throwable> escalation) {
+      Consumer<Throwable> escalation,
+      Runnable refreshRequest) {
     this.searchPosts = Objects.requireNonNull(searchPosts, "searchPosts");
     this.getPost = Objects.requireNonNull(getPost, "getPost");
     this.findPostsLikeImage = findPostsLikeImage;
     this.sites = Objects.requireNonNull(sites, "sites");
     this.errors = Objects.requireNonNull(errors, "errors");
     this.escalation = Objects.requireNonNull(escalation, "escalation");
+    this.refreshRequest = Objects.requireNonNull(refreshRequest, "refreshRequest");
     this.failures = new ToolFailures(errors, this.escalation);
   }
 
@@ -103,7 +105,8 @@ public final class BlogMcpTools {
         Optional.of(Objects.requireNonNull(imageSearch, "imageSearch")),
         sites,
         errors,
-        escalation);
+        escalation,
+        refreshRequest);
   }
 
   /** Where the tools, and the server they are registered on, write diagnostics. */
@@ -122,7 +125,9 @@ public final class BlogMcpTools {
   public SyncToolSpecification searchPosts() {
     return SyncToolSpecification.builder()
         .tool(ToolDefinitions.searchPosts(mapper, sites))
-        .callHandler((exchange, request) -> failures.guard(() -> search(request)).toResult(mapper))
+        .callHandler(
+            (exchange, request) ->
+                thenRequestRefresh(failures.guard(() -> search(request))).toResult(mapper))
         .build();
   }
 
@@ -138,8 +143,18 @@ public final class BlogMcpTools {
         .tool(ToolDefinitions.findPostsLikeImage(mapper, sites))
         .callHandler(
             (exchange, request) ->
-                failures.guard(() -> findLikeImage(useCase, request)).toResult(mapper))
+                thenRequestRefresh(failures.guard(() -> findLikeImage(useCase, request)))
+                    .toResult(mapper))
         .build();
+  }
+
+  /**
+   * A search has its outcome, whatever it is: ask for a refresh (app.md 3.12). Made after the
+   * search, so the query's own embedding never competes with the refresh it asked for.
+   */
+  private ToolOutcome thenRequestRefresh(ToolOutcome outcome) {
+    refreshRequest.run();
+    return outcome;
   }
 
   private ToolOutcome search(CallToolRequest request) {

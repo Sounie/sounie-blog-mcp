@@ -2,6 +2,8 @@ package nz.sounie.blogmcp.app;
 
 import java.io.PrintStream;
 import java.nio.file.Path;
+import java.time.Clock;
+import java.util.List;
 import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -46,18 +48,24 @@ public final class Wiring {
   private final GetPost getPost;
   private final StorageHealth storageHealth;
   private final SyncAndReconcile job;
+  private final Clock clock;
+  private final StopRequest stop;
 
   private Wiring(
       SearchPosts searchPosts,
       Optional<FindPostsLikeImage> findPostsLikeImage,
       GetPost getPost,
       StorageHealth storageHealth,
-      SyncAndReconcile job) {
+      SyncAndReconcile job,
+      Clock clock,
+      StopRequest stop) {
     this.searchPosts = searchPosts;
     this.findPostsLikeImage = findPostsLikeImage;
     this.getPost = getPost;
     this.storageHealth = storageHealth;
     this.job = job;
+    this.clock = clock;
+    this.stop = stop;
   }
 
   /**
@@ -130,6 +138,7 @@ public final class Wiring {
     SyncAndReconcile job =
         new SyncAndReconcile(
             mode -> syncAllSites.run(mode, stop).forEach(log::synced),
+            timebox -> log.refreshed(syncAllSites.refresh(timebox)),
             () -> log.reconciled(reconcile.run(stop)),
             posts.health().startupSyncMode(),
             stop,
@@ -141,7 +150,9 @@ public final class Wiring {
         images.map(image -> image.findPostsLikeImage(index)),
         new GetPost(posts),
         posts.health(),
-        job);
+        job,
+        adapters.clock(),
+        stop);
   }
 
   /**
@@ -194,7 +205,7 @@ public final class Wiring {
    * schedule} replaces {@link #schedule(JobTimer, SyncInterval)} in production.
    */
   public RefreshRequests refreshesOn(JobTimer timer) {
-    throw new UnsupportedOperationException("not implemented yet: phase 6, AC-APP-80");
+    return new RefreshRequests(job, timer, clock, stop);
   }
 
   /** Asks the timer to run the job now and then with the interval as a fixed delay. */
@@ -218,8 +229,16 @@ public final class Wiring {
     }
   }
 
-  /** One stderr line per site synced, and one per post the reconcile could not index. */
+  /**
+   * One stderr line per site synced (after a refresh, only per site that changed or failed), and
+   * one per post the reconcile could not index.
+   */
   private record RunLog(PrintStream errors) {
+
+    /** Quiet refresh logging (app.md 3.12): a refresh that found nothing new writes nothing. */
+    void refreshed(List<SyncReport> reports) {
+      reports.stream().filter(SyncReport::changedOrFailed).forEach(this::synced);
+    }
 
     void synced(SyncReport report) {
       errors.println(

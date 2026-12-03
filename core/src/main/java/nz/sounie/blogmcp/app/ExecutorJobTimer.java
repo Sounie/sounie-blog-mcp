@@ -2,6 +2,7 @@ package nz.sounie.blogmcp.app;
 
 import java.time.Duration;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
@@ -20,9 +21,18 @@ public final class ExecutorJobTimer implements JobTimer, AutoCloseable {
     executor.scheduleWithFixedDelay(job, 0, delay.toNanos(), TimeUnit.NANOSECONDS);
   }
 
+  /**
+   * Queues the task on the job's single thread, behind anything already due, so it never overlaps a
+   * run and keeps submission order. Once the timer is stopping the executor rejects it, and the
+   * task is dropped (app.md 3.12).
+   */
   @Override
   public void runOnce(Runnable task) {
-    throw new UnsupportedOperationException("not implemented yet: phase 6, AC-APP-78");
+    try {
+      executor.execute(task);
+    } catch (RejectedExecutionException stopping) {
+      // Dropped by design: nothing should start once the timer is stopping.
+    }
   }
 
   /**

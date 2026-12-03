@@ -39,7 +39,7 @@ public record SyncReport(
    * PARTIAL}.
    */
   public boolean changedOrFailed() {
-    throw new UnsupportedOperationException("not implemented yet: phase 6, AC-CAT-42");
+    return published + revised + withdrawn > 0 || outcome.failed();
   }
 
   /** A sync that did not run because another sync of the same site was in progress. */
