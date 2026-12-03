@@ -16,11 +16,11 @@ PR updates the status table.
 |---|---|---|---|
 | 0 Document the lifecycle | `feature/lifecycle-docs` | Merged (#41) | Docs only; target lifecycle with dated "current behaviour" notes that phases 1–3 remove |
 | 1 Exit when the client is gone | `feature/server-lifecycle` | Merged (#42) | ADR 0012. The per-context stop ports `SyncStop`/`ReconcileStop` are reused by phase 6 |
-| 2 Contain errors | `feature/contain-errors` | In review | ADR 0013; fatal JVM errors exit with 70 |
+| 2 Contain errors | `feature/contain-errors` | Merged (#44) | ADR 0013; fatal JVM errors exit with 70 |
 | 3 Resilient sync HTTP | `feature/sync-http-resilience` | Planned | |
 | 4 Short Blogger page | `feature/blogger-short-page` | Planned | |
 | 5 Settle unreachable images | `feature/settle-unreachable-images` | Planned | Minimal |
-| 6 Fresh results without blocking searches | `feature/search-triggered-refresh` | Planned | Builds on phase 1's stop-between-units; recommended order 0 → 1 → 2 → 6 → 3 → 4 → 5 |
+| 6 Fresh results without blocking searches | `feature/search-triggered-refresh` | In progress | Builds on phase 1's stop-between-units; recommended order 0 → 1 → 2 → 6 → 3 → 4 → 5 |
 
 ## What triggered this
 
@@ -250,11 +250,14 @@ released, holding a waiting search for up to a whole post (2 s measured).
 - **Lifecycle doc.** The refresh trigger, the coalescing rule, the timebox and the priority rule
   go in `docs/reference/lifecycle.md`, and phase 0 already describes them as target behaviour.
   Phase 6 adds a new trigger, so it updates the job section.
-- **Open decisions for the model:**
-  - the timebox length (a few seconds?);
-  - the minimum interval between refreshes (minutes?);
-  - whether refresh indexing also includes images or leaves them to the scheduled run;
-  - whether `get_post` also triggers a refresh (proposed: no).
+- **Decisions for the model: settled** (owner, 2026-12-03; ADR 0014, app.md 3.12, lifecycle.md section 10):
+  - the timebox is 5 s and the minimum interval is 5 minutes from the start of the last run of any kind. Both are constants,
+    and requests inside the window are dropped, not deferred;
+  - refresh indexing includes images;
+  - `get_post` does not trigger a refresh;
+  - a refresh is incremental only, with no `RECONCILE` upgrade and no reconcile step;
+  - priority comes from a fair `ModelGate`. `onnx` and `gemma2-server` keep one model call per post for now;
+  - refreshes log quietly: a line only when a site changed or failed.
 
 ## Operations (owner, no code change)
 
