@@ -4,6 +4,7 @@ import java.time.Clock;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 import nz.sounie.blogmcp.catalog.domain.post.PostRepository;
 import nz.sounie.blogmcp.catalog.domain.post.WithdrawalReason;
 import nz.sounie.blogmcp.catalog.domain.site.Site;
@@ -14,8 +15,9 @@ import nz.sounie.blogmcp.shared.event.IntegrationEventPublisher;
 
 /**
  * Syncs every configured site independently. Withdraws the posts of sites no longer configured
- * (reason {@code SITE_REMOVED}) and deletes their checkpoints first. Upgrades a site to {@link
- * SyncMode#RECONCILE} when its reconcile is due.
+ * (reason {@code SITE_REMOVED}) and deletes their checkpoints first. {@link #run(SyncMode,
+ * SyncStop)} upgrades a site to {@link SyncMode#RECONCILE} when its reconcile is due; the refresh
+ * sync ({@link #refresh(SyncStop)}) never does.
  */
 public final class SyncAllSites {
 
@@ -55,9 +57,7 @@ public final class SyncAllSites {
    * (app.md 3.10). Every configured site still gets a report; a stopped one says {@code STOPPED}.
    */
   public List<SyncReport> run(SyncMode mode, SyncStop stop) {
-    SitesConfiguration configuration = siteDirectory.load();
-    withdrawRemovedSites(configuration.siteIds(), stop);
-    return configuration.sites().stream().map(site -> syncIndependently(site, mode, stop)).toList();
+    return syncAll(site -> modeFor(site, mode), stop);
   }
 
   /**
@@ -68,7 +68,20 @@ public final class SyncAllSites {
    * @return one report per configured site, in configuration order
    */
   public List<SyncReport> refresh(SyncStop stop) {
-    throw new UnsupportedOperationException("not implemented yet: phase 6, AC-CAT-42");
+    return syncAll(site -> SyncMode.INCREMENTAL, stop);
+  }
+
+  /**
+   * Withdraws removed sites, then syncs each configured site in the mode the strategy gives it.
+   *
+   * @param modeForSite the per-site mode, chosen once per entry point
+   */
+  private List<SyncReport> syncAll(Function<Site, SyncMode> modeForSite, SyncStop stop) {
+    SitesConfiguration configuration = siteDirectory.load();
+    withdrawRemovedSites(configuration.siteIds(), stop);
+    return configuration.sites().stream()
+        .map(site -> syncIndependently(site, modeForSite.apply(site), stop))
+        .toList();
   }
 
   private void withdrawRemovedSites(Set<SiteId> configured, SyncStop stop) {
@@ -91,8 +104,7 @@ public final class SyncAllSites {
   }
 
   /** A failure of one site becomes its report, so the other sites still sync (AC-CAT-26). */
-  private SyncReport syncIndependently(Site site, SyncMode requested, SyncStop stop) {
-    SyncMode mode = modeFor(site, requested);
+  private SyncReport syncIndependently(Site site, SyncMode mode, SyncStop stop) {
     try {
       return syncSite.run(site, mode, stop);
     } catch (RuntimeException e) {

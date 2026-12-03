@@ -6,7 +6,6 @@ import dev.langchain4j.model.openai.OpenAiEmbeddingModel;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
-import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
 import nz.sounie.blogmcp.search.adapter.out.embedding.gemma2.Gemma2InputPreparation;
 import nz.sounie.blogmcp.search.adapter.out.embedding.gemma2.Gemma2Profile;
@@ -14,6 +13,7 @@ import nz.sounie.blogmcp.search.adapter.out.embedding.gemma2.Gemma2TokenCounter;
 import nz.sounie.blogmcp.search.application.embedding.spi.EmbedderShutdown;
 import nz.sounie.blogmcp.search.application.embedding.spi.EmbeddingProvider;
 import nz.sounie.blogmcp.search.application.embedding.spi.EmbeddingProviderProfile;
+import nz.sounie.blogmcp.search.application.embedding.spi.ModelGate;
 import nz.sounie.blogmcp.search.domain.embedding.EmbedderUnavailable;
 import nz.sounie.blogmcp.search.domain.embedding.Embedding;
 import nz.sounie.blogmcp.search.domain.embedding.EmbeddingFactory;
@@ -25,7 +25,7 @@ import nz.sounie.blogmcp.search.domain.text.TokenCounter;
 
 /**
  * Google EmbeddingGemma 2 served by a local OpenAI-compatible endpoint such as LM Studio (ADR 0009,
- * ADR 0010). Serialises its public calls with one lock.
+ * ADR 0010). Serialises its model calls through one fair {@link ModelGate}.
  */
 public final class Gemma2Embedder implements EmbeddingProvider {
 
@@ -40,7 +40,11 @@ public final class Gemma2Embedder implements EmbeddingProvider {
    */
   private static final Duration TIMEOUT = Duration.ofSeconds(30);
 
-  private static final ReentrantLock MODEL_LOCK = new ReentrantLock();
+  /**
+   * One request at a time to the server, first come first served, so a waiting query goes before
+   * the next indexing request (search priority, ADR 0014). Never shut down: see {@link #shutDown}.
+   */
+  private static final ModelGate MODEL_GATE = new ModelGate(MODEL_ID);
 
   private static final class Tokenizer {
     static final Gemma2TokenCounter INSTANCE = new Gemma2TokenCounter();
@@ -126,18 +130,11 @@ public final class Gemma2Embedder implements EmbeddingProvider {
   }
 
   /**
-   * Runs one call on the model under the model lock. A failure to load the model ({@link
+   * Runs one call on the model through the model gate. A failure to load the model ({@link
    * LinkageError}, e.g. a missing native library) or to run it becomes {@link EmbedderUnavailable}.
    */
   private <T> T withModel(Function<EmbeddingModel, T> call) {
-    MODEL_LOCK.lock();
-    try {
-      return call.apply(model);
-    } catch (RuntimeException | LinkageError e) {
-      throw new EmbedderUnavailable("The local embedding model " + MODEL_ID + " failed", e);
-    } finally {
-      MODEL_LOCK.unlock();
-    }
+    return MODEL_GATE.call(() -> call.apply(model));
   }
 
   /**

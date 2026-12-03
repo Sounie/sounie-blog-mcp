@@ -24,7 +24,7 @@ and [`search.md`](../domain/search.md).
 - It serves tool calls (`search_posts`, `get_post`, and `find_posts_like_image` for image-capable
   providers) from the persisted catalog and vector index, from the moment it starts.
 - One background thread runs the **sync-and-reconcile job**: at startup, then with a fixed delay of the
-  **sync interval**, and (target) when a search requests a **refresh**.
+  **sync interval**, and when a search requests a **refresh**.
 - The session ends when the client can no longer be served: stdin closes, the stdin reader stops for any
   other reason, a signal arrives, the parent process dies, or a **fatal error** leaves the JVM
   unreliable. The server then stops **between units of work**, closes, drains the embedder and exits,
@@ -84,7 +84,7 @@ restart me". Each `ExitTrigger` owns its status (app.md 3.10).
 |---|---|---|---|---|
 | `main` | no | The JVM. | Itself: it runs (or joins) the shutdown sequence, then leaves with the trigger's status (`System.exit`, except after a signal, when the JVM is already exiting). | The startup sequence, then waits for the **end of the session** (`SessionEnd.await`): whichever trigger comes first (section 7). |
 | MCP SDK reader and writer | Irrelevant: nothing relies on them to keep the JVM alive (app.md R-1) | The SDK, when `BlogMcpServer.start` builds the server on `StdioServerTransportProvider`. | The SDK: every exit from the reader loop (end of file, a bad or oversized line, an `IOException`) runs `session.close()`, which `BlogMcpServer` reports as the session closing. Also `closeGracefully()` in the shutdown sequence. | Reading JSON-RPC lines from the watched stdin, writing replies to the guarded stdout, dispatching tool calls. A search call ends by making a refresh request (section 5.2), which only updates the refresh state and possibly hands one task to the job timer; it never waits for the job. |
-| `sync-and-reconcile` | yes | `Wiring.schedule` through `ExecutorJobTimer.runNowThenEvery` (one-thread scheduled executor). | The shutdown sequence: `StopRequest.request()`, then `ExecutorJobTimer.awaitStopped(10 s)` (`shutdown()`, never an interrupt, then `awaitTermination`) (section 6). | The job (section 5): every step, every post's indexing (the bus is synchronous), and every refresh. Runs never overlap. |
+| `sync-and-reconcile` | yes | `RefreshRequests.schedule` through `ExecutorJobTimer.runNowThenEvery` (one-thread scheduled executor); refreshes through `ExecutorJobTimer.runOnce` on the same executor. | The shutdown sequence: `StopRequest.request()`, then `ExecutorJobTimer.awaitStopped(10 s)` (`shutdown()`, never an interrupt, then `awaitTermination`) (section 6). | The job (section 5): every step, every post's indexing (the bus is synchronous), and every refresh. Runs never overlap. |
 | Embedding worker pool `onnx-embedding-N` | yes | `OnnxEmbedder` (onnx provider only), on first use; one per processor, idle workers time out after 1 s. | `OnnxEmbedder.shutDown`: after the gate is shut, the pool is stopped (queued segments dropped) and awaited within the same wait. | LangChain4j `embedAll` segments inside ONNX Runtime. The `gemma2` provider runs inference on the calling thread; `gemma2-server` calls LM Studio over HTTP on the calling thread. |
 | Shutdown hook (`ShutdownHook`) | n/a (a hook) | Registered by `Main` after the shutdown sequence is built and before the server starts, so a signal can't miss it; started by the JVM on `System.exit`, SIGTERM or SIGINT. | Returns when the shutdown sequence has finished (at most 20 s). | Reports `SIGNALLED` (ignored if the session already ended), then runs or joins the shutdown sequence. After our own `System.exit` the sequence is already done, so it returns at once. |
 | Parent watch (`ParentWatch`) | n/a (a JDK callback) | `Main`, during startup. | Ends with the process. | Reports `PARENT_GONE` through `onExit()` on the handle from `ProcessHandle.current().parent()`, taken once at startup. Proved on macOS and Linux by AC-APP-61, so there is no fallback. With no parent at startup, one stderr line and no watch. |
@@ -106,8 +106,10 @@ All on `main`, in order. Step 1 runs in `Main.main`, the rest in `Main.serveUnti
    `Wiring.assemble`, given the stop request and the escalation, opens the file repositories, which sweep `*.tmp` files and **quarantine** unreadable
    files as `*.corrupt` (giving `StorageHealth`). It opens the vector index for the provider's profile, and
    builds the use cases, the event bus with `CatalogEventListener`, and the job, whose steps consult the
-   `StopRequest` and hand whatever they catch to the escalation. The tools (`BlogMcpTools`, through
-   `ToolFailures`) get the same escalation.
+   `StopRequest` and hand whatever they catch to the escalation. `Main` then creates the
+   `ExecutorJobTimer` and the **refresh requests** over the job, the timer and the adapters' clock
+   (`wiring.refreshesOn(timer)`, section 5.2). The tools (`BlogMcpTools`, through `ToolFailures`) get the
+   same escalation, and `refreshes::request` as their refresh request.
 7. **Register the shutdown hook.** `ShutdownSequence` is built over the stop request, the timer, the
    server's `close` (a no-op until step 8 has started the server) and `ShutdownDrain`; `ShutdownHook` runs
    it on SIGTERM or SIGINT. It is registered **before** the server starts, so a client that signals as
@@ -118,7 +120,9 @@ All on `main`, in order. Step 1 runs in `Main.main`, the rest in `Main.serveUnti
    data.
 9. **Start the parent watch** on `ProcessHandle.current().parent()`, or write one stderr line if there is no
    parent.
-10. **Schedule the job.** `JobTimer.runNowThenEvery(syncInterval, job)`: the startup run begins at once.
+10. **Schedule the job.** `RefreshRequests.schedule(syncInterval)`, which calls
+    `JobTimer.runNowThenEvery(syncInterval, …)` with the job wrapped so that each run first records its
+    start in the refresh state: the startup run begins at once.
 11. **Wait** for the end of the session (`SessionEnd.await`, section 7), run the shutdown sequence, then
     leave with the trigger's status. (The trigger's description was already written by the thread that
     reported it, through `SessionEnd.whenEnded`, registered when the session end was created in step 6.)
@@ -137,7 +141,7 @@ One `SyncAndReconcile` on the single `sync-and-reconcile` thread. Each run's ste
 |---|---|---|
 | **Startup run** | startup reconcile (`ReconcileIndex.run`), sync in `StorageHealth.startupSyncMode()` (`SyncAllSites.run`), reconcile | Once, at once after the server starts. |
 | **Scheduled run** | sync `INCREMENTAL` (upgraded per site to `RECONCILE` when due), reconcile | Every sync interval (`syncEveryHours`, default 24), as a **fixed delay** from the end of the previous run. |
-| **Refresh** (target, phase 6) | the refresh sync only (`SyncAllSites.refresh`: every site `INCREMENTAL`, never upgraded to `RECONCILE`), indexing through the usual events, images included; no reconcile; **timeboxed** at 5 s | When a search's request is accepted (5.2), as a one-off task on the same thread (`JobTimer.runOnce`). |
+| **Refresh** (phase 6) | the refresh sync only (`SyncAllSites.refresh`: every site `INCREMENTAL`, never upgraded to `RECONCILE`), indexing through the usual events, images included; no reconcile; **timeboxed** at 5 s | When a search's request is accepted (5.2), as a one-off task on the same thread (`JobTimer.runOnce`). |
 
 Each step is isolated: a failed step (a `RuntimeException` or an `Error`) is logged on stderr and the
 next step, and later runs, still happen. The one exception is a fatal error, which ends the session
@@ -165,7 +169,7 @@ one. Nothing is left half-written either way, because every save is an atomic fi
 - Work not yet started is left for the next refresh, scheduled run or start. Nothing is queued across
   restarts.
 
-### 5.2 Search-triggered refresh (target, phase 6)
+### 5.2 Search-triggered refresh (phase 6)
 
 (app.md 3.12, ADR 0014.)
 
@@ -175,7 +179,13 @@ one. Nothing is left half-written either way, because every save is an atomic fi
 - **Coalescing** (`RefreshState`, held by `RefreshRequests`): a request is accepted only if no refresh is
   **pending** and the **last run of any kind** (startup, scheduled or refresh) started at least the **minimum
   refresh interval, 5 minutes**, ago. Otherwise it is ignored, not deferred. An accepted request hands one task
-  to the job timer (`runOnce`) and is pending until that task starts.
+  to the job timer (`runOnce`) and is pending until that task starts. The state is held in an
+  `AtomicReference` and updated with the pure transitions, so of many concurrent requests exactly one hands
+  the task over.
+- **The task:** records that the refresh started (the state becomes idle from that instant), then runs
+  `SyncAndReconcile.refresh` under a fresh timebox. `ExecutorJobTimer.runOnce` queues it on the job's
+  single-thread executor (`execute`), behind anything already due; once the timer is stopping, the executor
+  rejects it and it is dropped.
 - **On the job thread:** the refresh waits for any run in progress, then runs; it never overlaps a run. A
   scheduled run that becomes due during a refresh waits for it (at most the budget plus one unit), and its next
   fixed delay still counts from its own end. A refresh already pending when a scheduled run starts still runs
@@ -195,10 +205,7 @@ one. Nothing is left half-written either way, because every save is an atomic fi
   next unit boundary like any run (section 6). Tool calls during **Stopping** still request, to no effect.
 - `get_post` does not request a refresh.
 
-> **Current behaviour (until phase 6):** searches trigger nothing. A newly published post appears only
-> at the next scheduled run or after a restart.
-
-### 5.3 Model lock priority (target, phase 6)
+### 5.3 Model lock priority (phase 6)
 
 Searches and indexing share the provider's model gate. **A waiting query is served before the next
 indexing model call**, in scheduled runs and refreshes alike. The gate is **fair** (`ModelGate` over
@@ -208,15 +215,11 @@ therefore waits for at most the indexing call in progress (plus any earlier quer
 of calls:
 - `gemma2`: one passage or one image;
 - `onnx`: one post's `embedAll` batch (one gate call per post, kept: ADR 0005's batching, and BGE-small is fast);
-- `gemma2-server`: one post's batch request. It now uses a `ModelGate` in place of its own `MODEL_LOCK`, and
-  never shuts it (it holds no native state).
+- `gemma2-server`: one post's batch request. It uses a `ModelGate` (one, shared by every instance) in place
+  of its old `MODEL_LOCK`, and never shuts it (it holds no native state).
 
 Indexing is never starved: a query that arrives after the job thread is already waiting goes after it. Once
 the embedder is drained (section 7), every call is refused, queries included.
-
-> **Current behaviour (until phase 6):** the lock is not fair. In the in-process `gemma2` provider,
-> indexing can take the lock back each time it releases it, so a waiting search is held for up to a whole
-> post (2 s measured).
 
 ## 6. Clean stop of the job
 
@@ -369,8 +372,8 @@ SDK, and that call may get no reply, but the session end is already recorded and
 | A fatal error in a tool handler | Generic tool-error reply, then `FATAL_ERROR`, shutdown sequence, status 70. | As target. | 2 |
 | An HTTP stall while syncing (slow or trickling body) | A per-attempt timeout covers the whole response, body included; caps on response size and page count. | `JsonHttp`'s 30 s request timeout stops once headers arrive; a trickling body can hold the only job thread indefinitely, delaying every later run. | 3 |
 | A transient source failure (timeout, connection reset, 5xx) | Bounded retry with backoff; exhausted retries are `SourceUnavailable`, so the run is `PARTIAL` and nothing is withdrawn. | One attempt; `SourceUnavailable` gives `FAILED` or `PARTIAL`. | 3 |
-| A search waits behind indexing | Waits for at most one model call. | Up to a whole post with in-process `gemma2` (non-fair lock). | 6 |
-| A newly published post | A search requests a refresh; a follow-up search finds it. | Appears at the next scheduled run or restart. | 6 |
+| A search waits behind indexing | Waits for at most one model call. | As target. | 6 |
+| A newly published post | A search requests a refresh; a follow-up search finds it. | As target. | 6 |
 
 ## 10. Open decisions
 
@@ -403,7 +406,7 @@ by AC-APP-58 rather than researched. Note: Claude Code's wait between closing st
 |---|---|---|
 | Exact exit codes | 0 for end of input and parent gone; 74 for a read error; 76 for the session closing otherwise; 1 for startup failure; after SIGTERM or SIGINT the JVM's own status (143 or 130), asserted by AC-APP-60. | Non-zero only when a client may still be waiting and should restart us. Status 0 after a signal is not pursued: it would need `Runtime.halt` (skipping the other hooks) or the unsupported `sun.misc.Signal`, and the client that sent the signal does not restart. |
 | Wait bounds | Job 10 s, server close 2 s, drain 5 s (unchanged); about 17 s in total; a joining caller waits at most 20 s. The hook waits only for the sequence, never for `main`. | Long enough for one in-process `gemma2` post (about 2 s measured). If the client's patience is shorter, SIGTERM joins and SIGKILL loses at most the post in flight, never consistency. |
-| Tool calls during **Stopping** | Answered from the current index until the server closes; no refusal logic. They trigger no refresh. | No code needed. The embedder drains only after the server closes. |
+| Tool calls during **Stopping** | Answered from the current index until the server closes; no refusal logic. Their refresh requests start no refresh work (5.2). | No code needed. The embedder drains only after the server closes. |
 | A page fetch in flight at a stop | Awaited within the job bound, never interrupted; past the bound the process exits around it. | It writes nothing. Interrupting the job thread could abort a file write half-way. |
 | Parent watch on macOS | `onExit()` on the parent handle captured once at startup, verified by a test that kills a real parent (AC-APP-61, macOS and Linux). No fallback unless the test fails. No parent at startup: one stderr line, no watch. | Documented JDK API only (owner, 2026-12-03). |
 

@@ -13,6 +13,9 @@ sealed interface RefreshState {
   /** A request less than this after the last run started is ignored. */
   Duration MINIMUM_INTERVAL = Duration.ofMinutes(5);
 
+  /** Whether a refresh request at {@code now} is accepted, moving this state to {@code Pending}. */
+  boolean accepts(Instant now);
+
   /** The state after a refresh request at {@code now}: {@code Pending} if accepted, else this. */
   RefreshState onRequest(Instant now);
 
@@ -20,43 +23,47 @@ sealed interface RefreshState {
   RefreshState onRunStarted(Instant now);
 
   /** The state after the pending refresh starts at {@code now}. */
-  RefreshState onRefreshStarted(Instant now);
+  default RefreshState onRefreshStarted(Instant now) {
+    return new Idle(now);
+  }
 
   /** No refresh is pending. */
   record Idle(Instant lastRunStart) implements RefreshState {
 
+    /** Accepted once the minimum interval has passed since the last run started. */
+    @Override
+    public boolean accepts(Instant now) {
+      return !now.isBefore(lastRunStart.plus(MINIMUM_INTERVAL));
+    }
+
     @Override
     public RefreshState onRequest(Instant now) {
-      throw new UnsupportedOperationException("not implemented yet: phase 6, AC-APP-74");
+      return accepts(now) ? new Pending(lastRunStart) : this;
     }
 
     @Override
     public RefreshState onRunStarted(Instant now) {
-      throw new UnsupportedOperationException("not implemented yet: phase 6, AC-APP-74");
-    }
-
-    @Override
-    public RefreshState onRefreshStarted(Instant now) {
-      throw new UnsupportedOperationException("not implemented yet: phase 6, AC-APP-74");
+      return new Idle(now);
     }
   }
 
   /** A refresh has been handed to the job timer and has not started yet. */
   record Pending(Instant lastRunStart) implements RefreshState {
 
+    /** Never: a request while a refresh is pending coalesces into it. */
+    @Override
+    public boolean accepts(Instant now) {
+      return false;
+    }
+
     @Override
     public RefreshState onRequest(Instant now) {
-      throw new UnsupportedOperationException("not implemented yet: phase 6, AC-APP-74");
+      return this;
     }
 
     @Override
     public RefreshState onRunStarted(Instant now) {
-      throw new UnsupportedOperationException("not implemented yet: phase 6, AC-APP-74");
-    }
-
-    @Override
-    public RefreshState onRefreshStarted(Instant now) {
-      throw new UnsupportedOperationException("not implemented yet: phase 6, AC-APP-74");
+      return new Pending(now);
     }
   }
 }

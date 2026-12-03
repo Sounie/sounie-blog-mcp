@@ -7,14 +7,21 @@ import java.util.function.Supplier;
 import nz.sounie.blogmcp.search.domain.embedding.EmbedderUnavailable;
 
 /**
- * Runs an in-process provider's native model calls one at a time, and owns the shutdown order:
- * refuse new calls first, then wait for the running one (search glossary: "Model gate"). A failure
- * inside a call becomes {@link EmbedderUnavailable} naming the model. JDK-only.
+ * Runs a provider's model calls one at a time, first come first served, and owns the shutdown
+ * order: refuse new calls first, then wait for the running one (search glossary: "Model gate"). A
+ * failure inside a call becomes {@link EmbedderUnavailable} naming the model. JDK-only.
  */
 public final class ModelGate {
 
   private final String modelId;
-  private final ReentrantLock running = new ReentrantLock();
+
+  /**
+   * Fair, so a query waiting here goes before the indexing thread's next call (search priority,
+   * AC-SRCH-86, ADR 0014): only the job thread indexes, and once it releases the lock it queues
+   * behind any thread already waiting.
+   */
+  private final ReentrantLock running = new ReentrantLock(true);
+
   private volatile boolean shutDown;
 
   /**

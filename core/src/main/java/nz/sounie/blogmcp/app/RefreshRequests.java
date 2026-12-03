@@ -1,6 +1,9 @@
 package nz.sounie.blogmcp.app;
 
 import java.time.Clock;
+import java.time.Instant;
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicReference;
 import nz.sounie.blogmcp.catalog.domain.site.SyncInterval;
 
 /**
@@ -10,6 +13,12 @@ import nz.sounie.blogmcp.catalog.domain.site.SyncInterval;
  */
 public final class RefreshRequests {
 
+  private final SyncAndReconcile job;
+  private final JobTimer timer;
+  private final Clock clock;
+  private final StopRequest stop;
+  private final AtomicReference<RefreshState> state;
+
   /**
    * @param job the sync-and-reconcile job, whose {@code refresh} each accepted request runs
    * @param timer the job timer; accepted requests go to {@link JobTimer#runOnce}
@@ -17,15 +26,24 @@ public final class RefreshRequests {
    * @param stop the app's stop request, which also ends every refresh timebox
    */
   RefreshRequests(SyncAndReconcile job, JobTimer timer, Clock clock, StopRequest stop) {
-    throw new UnsupportedOperationException("not implemented yet: phase 6, AC-APP-75");
+    this.job = Objects.requireNonNull(job, "job");
+    this.timer = Objects.requireNonNull(timer, "timer");
+    this.clock = Objects.requireNonNull(clock, "clock");
+    this.stop = Objects.requireNonNull(stop, "stop");
+    this.state = new AtomicReference<>(new RefreshState.Idle(clock.instant()));
   }
 
   /**
    * Asks for a refresh. Never blocks, never throws: either hands one refresh task to the timer or
-   * is ignored.
+   * is ignored. Of concurrent requests, only the one whose update moved the state to {@code
+   * Pending} hands the task over, because the transitions are pure.
    */
   public void request() {
-    throw new UnsupportedOperationException("not implemented yet: phase 6, AC-APP-75");
+    Instant now = clock.instant();
+    RefreshState before = state.getAndUpdate(current -> current.onRequest(now));
+    if (before.accepts(now)) {
+      timer.runOnce(this::refresh);
+    }
   }
 
   /**
@@ -33,6 +51,20 @@ public final class RefreshRequests {
    * its start first.
    */
   public void schedule(SyncInterval interval) {
-    throw new UnsupportedOperationException("not implemented yet: phase 6, AC-APP-75");
+    timer.runNowThenEvery(interval.value(), this::run);
+  }
+
+  /** A startup or scheduled run: records its start, then runs the job's steps. */
+  private void run() {
+    Instant now = clock.instant();
+    state.updateAndGet(current -> current.onRunStarted(now));
+    job.run();
+  }
+
+  /** The handed-over refresh: records its start, then runs under a fresh timebox. */
+  private void refresh() {
+    Instant now = clock.instant();
+    state.updateAndGet(current -> current.onRefreshStarted(now));
+    job.refresh(RefreshTimebox.start(clock, stop));
   }
 }
