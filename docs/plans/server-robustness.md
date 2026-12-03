@@ -20,7 +20,7 @@ PR updates the status table.
 | 3 Resilient sync HTTP | `feature/sync-http-resilience` | Planned | |
 | 4 Short Blogger page | `feature/blogger-short-page` | Planned | |
 | 5 Settle unreachable images | `feature/settle-unreachable-images` | Planned | Minimal |
-| 6 Fresh results without blocking searches | `feature/search-triggered-refresh` | In progress | Builds on phase 1's stop-between-units; recommended order 0 → 1 → 2 → 6 → 3 → 4 → 5 |
+| 6 Fresh results without blocking searches | `feature/search-triggered-refresh` | In review | Builds on phase 1's stop-between-units; recommended order 0 → 1 → 2 → 6 → 3 → 4 → 5 |
 
 ## What triggered this
 
