@@ -2,7 +2,7 @@
 
 How the running process starts, serves, runs its background job, and stops. This is the reference for
 how the system *behaves*; the acceptance criteria stay in [`docs/domain/app.md`](../domain/app.md)
-(3.4, 3.10 and 3.11; AC-APP-10, 12, 48, 50 and 55 to 73; ADRs 0012 and 0013), and the plan that changes it is
+(3.4, 3.10, 3.11 and 3.12; AC-APP-10, 12, 48, 50 and 55 to 81; ADRs 0012, 0013 and 0014), and the plan that changes it is
 [`docs/plans/server-robustness.md`](../plans/server-robustness.md).
 
 **How to read this document.** The main text describes the **target** lifecycle, once phases 1, 2, 3 and
@@ -83,7 +83,7 @@ restart me". Each `ExitTrigger` owns its status (app.md 3.10).
 | Thread | Daemon | Started by | Stopped by | Runs |
 |---|---|---|---|---|
 | `main` | no | The JVM. | Itself: it runs (or joins) the shutdown sequence, then leaves with the trigger's status (`System.exit`, except after a signal, when the JVM is already exiting). | The startup sequence, then waits for the **end of the session** (`SessionEnd.await`): whichever trigger comes first (section 7). |
-| MCP SDK reader and writer | Irrelevant: nothing relies on them to keep the JVM alive (app.md R-1) | The SDK, when `BlogMcpServer.start` builds the server on `StdioServerTransportProvider`. | The SDK: every exit from the reader loop (end of file, a bad or oversized line, an `IOException`) runs `session.close()`, which `BlogMcpServer` reports as the session closing. Also `closeGracefully()` in the shutdown sequence. | Reading JSON-RPC lines from the watched stdin, writing replies to the guarded stdout, dispatching tool calls. |
+| MCP SDK reader and writer | Irrelevant: nothing relies on them to keep the JVM alive (app.md R-1) | The SDK, when `BlogMcpServer.start` builds the server on `StdioServerTransportProvider`. | The SDK: every exit from the reader loop (end of file, a bad or oversized line, an `IOException`) runs `session.close()`, which `BlogMcpServer` reports as the session closing. Also `closeGracefully()` in the shutdown sequence. | Reading JSON-RPC lines from the watched stdin, writing replies to the guarded stdout, dispatching tool calls. A search call ends by making a refresh request (section 5.2), which only updates the refresh state and possibly hands one task to the job timer; it never waits for the job. |
 | `sync-and-reconcile` | yes | `Wiring.schedule` through `ExecutorJobTimer.runNowThenEvery` (one-thread scheduled executor). | The shutdown sequence: `StopRequest.request()`, then `ExecutorJobTimer.awaitStopped(10 s)` (`shutdown()`, never an interrupt, then `awaitTermination`) (section 6). | The job (section 5): every step, every post's indexing (the bus is synchronous), and every refresh. Runs never overlap. |
 | Embedding worker pool `onnx-embedding-N` | yes | `OnnxEmbedder` (onnx provider only), on first use; one per processor, idle workers time out after 1 s. | `OnnxEmbedder.shutDown`: after the gate is shut, the pool is stopped (queued segments dropped) and awaited within the same wait. | LangChain4j `embedAll` segments inside ONNX Runtime. The `gemma2` provider runs inference on the calling thread; `gemma2-server` calls LM Studio over HTTP on the calling thread. |
 | Shutdown hook (`ShutdownHook`) | n/a (a hook) | Registered by `Main` after the shutdown sequence is built and before the server starts, so a signal can't miss it; started by the JVM on `System.exit`, SIGTERM or SIGINT. | Returns when the shutdown sequence has finished (at most 20 s). | Reports `SIGNALLED` (ignored if the session already ended), then runs or joins the shutdown sequence. After our own `System.exit` the sequence is already done, so it returns at once. |
@@ -137,7 +137,7 @@ One `SyncAndReconcile` on the single `sync-and-reconcile` thread. Each run's ste
 |---|---|---|
 | **Startup run** | startup reconcile (`ReconcileIndex.run`), sync in `StorageHealth.startupSyncMode()` (`SyncAllSites.run`), reconcile | Once, at once after the server starts. |
 | **Scheduled run** | sync `INCREMENTAL` (upgraded per site to `RECONCILE` when due), reconcile | Every sync interval (`syncEveryHours`, default 24), as a **fixed delay** from the end of the previous run. |
-| **Refresh** (target, phase 6) | incremental sync and index, **timeboxed** (whether it bypasses the per-site `RECONCILE` upgrade in `SyncAllSites.modeFor` is open; section 10) | When a search requests one (below). |
+| **Refresh** (target, phase 6) | the refresh sync only (`SyncAllSites.refresh`: every site `INCREMENTAL`, never upgraded to `RECONCILE`), indexing through the usual events, images included; no reconcile; **timeboxed** at 5 s | When a search's request is accepted (5.2), as a one-off task on the same thread (`JobTimer.runOnce`). |
 
 Each step is isolated: a failed step (a `RuntimeException` or an `Error`) is logged on stderr and the
 next step, and later runs, still happen. The one exception is a fatal error, which ends the session
@@ -167,27 +167,52 @@ one. Nothing is left half-written either way, because every save is an atomic fi
 
 ### 5.2 Search-triggered refresh (target, phase 6)
 
-- `search_posts` and `find_posts_like_image` answer at once from the current index, then **request** a
-  refresh on the job thread. The search never waits for it; a follow-up search sees whatever it indexed.
-- **Coalescing:** at most one refresh is pending, and none starts within the **minimum refresh interval**
-  of the last one.
-- **Timebox:** a refresh stops at the next unit boundary once its budget is spent (5.1). Unfinished work is
-  left for the next refresh or the scheduled reconcile. The budget is sized so a refresh has usually
-  finished before a follow-up search arrives.
-- Scheduled runs are not timeboxed, and keep their fixed delay. A refresh never overlaps a run, because
-  both use the one job thread.
-- `get_post` does not trigger a refresh (proposed; section 10).
+(app.md 3.12, ADR 0014.)
+
+- `search_posts` and `find_posts_like_image` answer from the current index, then **request** a refresh: after
+  their outcome is computed, whatever it is (a tool error included). The request never blocks and never fails
+  the call. The search never waits for the refresh; a follow-up search sees whatever it indexed.
+- **Coalescing** (`RefreshState`, held by `RefreshRequests`): a request is accepted only if no refresh is
+  **pending** and the **last run of any kind** (startup, scheduled or refresh) started at least the **minimum
+  refresh interval, 5 minutes**, ago. Otherwise it is ignored, not deferred. An accepted request hands one task
+  to the job timer (`runOnce`) and is pending until that task starts.
+- **On the job thread:** the refresh waits for any run in progress, then runs; it never overlaps a run. A
+  scheduled run that becomes due during a refresh waits for it (at most the budget plus one unit), and its next
+  fixed delay still counts from its own end. A refresh already pending when a scheduled run starts still runs
+  afterwards, and finds little to do.
+- **Session start:** the startup run counts as the last run, so a search in the first 5 minutes requests
+  nothing; that run is syncing anyway.
+- **What runs:** the refresh sync only: every site `INCREMENTAL`, never upgraded to `RECONCILE`, and no
+  reconcile. New and revised posts are indexed (images included) through the usual synchronous events.
+- **Timebox** (`RefreshTimebox`, a `SyncStop`): **5 seconds** from the refresh's start, or the app's stop
+  request, whichever comes first. The refresh stops at the next unit boundary (5.1): the post in flight
+  finishes and is saved, and the site reports `STOPPED`. Unfinished work is left for the next refresh or the
+  scheduled run. It can overrun by one unit (a page fetch, or a post with its images).
+- Scheduled runs are not timeboxed, and keep their fixed delay.
+- **Logging:** quiet. A refresh writes a site's stderr line only when that site published, revised or withdrew a
+  post, or its sync failed; a refresh that found nothing new writes nothing.
+- **Shutdown:** a pending refresh does no work once the stop is requested; a refresh in progress stops at its
+  next unit boundary like any run (section 6). Tool calls during **Stopping** still request, to no effect.
+- `get_post` does not request a refresh.
 
 > **Current behaviour (until phase 6):** searches trigger nothing. A newly published post appears only
 > at the next scheduled run or after a restart.
 
 ### 5.3 Model lock priority (target, phase 6)
 
-Searches and indexing share the provider's model lock. **A waiting query is served before the next
-indexing model call**, in scheduled runs and refreshes alike. A query therefore waits for at most one
-model call, not a whole post: for `gemma2`, one passage or image; for `onnx` and `gemma2-server`, one
-post's batch until open decision 6 is settled. Either a fair `ModelGate` or query priority
-satisfies the rule. Once the embedder is drained (section 7), every call is refused, queries included.
+Searches and indexing share the provider's model gate. **A waiting query is served before the next
+indexing model call**, in scheduled runs and refreshes alike. The gate is **fair** (`ModelGate` over
+`new ReentrantLock(true)`): calls are served in the order they began waiting, and only the job thread
+indexes, so when it releases the gate and asks again it queues behind any query already waiting. A query
+therefore waits for at most the indexing call in progress (plus any earlier queries), never a whole post
+of calls:
+- `gemma2`: one passage or one image;
+- `onnx`: one post's `embedAll` batch (one gate call per post, kept: ADR 0005's batching, and BGE-small is fast);
+- `gemma2-server`: one post's batch request. It now uses a `ModelGate` in place of its own `MODEL_LOCK`, and
+  never shuts it (it holds no native state).
+
+Indexing is never starved: a query that arrives after the job thread is already waiting goes after it. Once
+the embedder is drained (section 7), every call is refused, queries included.
 
 > **Current behaviour (until phase 6):** the lock is not fair. In the in-process `gemma2` provider,
 > indexing can take the lock back each time it releases it, so a waiting search is held for up to a whole
@@ -310,7 +335,7 @@ hand whatever they catch to the **error escalation** before logging it. The esca
 
 | Where | Target |
 |---|---|
-| A job step (sync or reconcile) throws a `RuntimeException` | Logged as one stderr line; the next step and later runs still happen. One site's failure is its own `SyncReport`; one post's indexing failure is logged and repaired by the next reconcile. |
+| A job step (sync, reconcile or, phase 6, refresh) throws a `RuntimeException` | Logged as one stderr line; the next step and later runs still happen. One site's failure is its own `SyncReport`; one post's indexing failure is logged and repaired by the next reconcile. |
 | A job step throws a contained `Error` (e.g. `NoClassDefFoundError`) | Logged as one stderr line naming the step and the error, exactly like a `RuntimeException`. The rest of that step is skipped (an `Error` passes through the per-site and per-post isolation, which catch only `RuntimeException`); the next step and later runs still happen. |
 | A job step throws a fatal error (e.g. `OutOfMemoryError`) | Escalated, then logged the same way: the session ends with `FATAL_ERROR` and the shutdown sequence runs. The next step may still start before `main` requests the stop; it then stops at its first unit boundary (section 6). |
 | A tool handler throws a `RuntimeException` | `ToolFailures` turns it into a tool error (`isError = true`); the next call is answered (AC-APP-6). |
@@ -349,15 +374,25 @@ SDK, and that call may get no reply, but the session end is already recorded and
 
 ## 10. Open decisions
 
-| Decision | Owner | Notes |
+None open.
+
+Settled in phase 6 (approved by the owner 2026-12-03; app.md 3.12, ADR 0014). The owner ruled that the timebox and the interval
+are constants, not settings; that requests inside the window are dropped, not deferred; that `gemma2-server` keeps one request per
+post for now; and that refreshes log quietly.
+
+| Decision | Settled as | Reason |
 |---|---|---|
-| Refresh timebox length | Owner, phase 6 | "A few seconds?" Sized so a refresh has usually finished before a follow-up search. |
-| Minimum interval between refreshes | Owner, phase 6 | "Minutes?" Also: does a scheduled run count as the last refresh? |
-| Does a refresh index images, or leave them to the scheduled run? | Owner, phase 6 | |
-| Does a refresh end with a reconcile, or only sync incrementally? | Owner, phase 6 | The plan says "incremental sync and index". |
-| Does a refresh bypass the `RECONCILE` upgrade? | Owner, phase 6 | `SyncAllSites.modeFor` upgrades `INCREMENTAL` to `RECONCILE` when a site's reconcile is due. Proposed: yes. Refreshes are incremental only, and reconcile stays on the scheduled run. |
-| Does `get_post` trigger a refresh? | Owner, phase 6 | Proposed: no. |
-| Does query priority need finer `onnx` model calls? | Owner, phase 6 | `OnnxEmbedder` makes one gate call per post's `embedAll`; `gemma2-server` uses its own `MODEL_LOCK`, not `ModelGate`. |
+| Refresh timebox length | **5 s** from the refresh's start (`RefreshTimebox.BUDGET`), checked at unit boundaries, so it can overrun by one unit. | An incremental sync with nothing new is about one page fetch per site; one new `gemma2` post is about 2 s plus images. So 5 s rarely cuts a normal refresh, and it caps the job thread's contention with searches. |
+| Minimum interval between refreshes | **5 minutes** from the start of the **last run of any kind** (startup, scheduled or refresh); a request inside it is **ignored, not deferred**; a request exactly at 5 minutes is accepted. | A burst of agent searches gets one refresh. A run that started less than 5 minutes ago has synced or is syncing. Dropping needs no delayed scheduling. |
+| Does a scheduled run count as the last refresh? | Yes, as does the startup run. A refresh already pending when a scheduled run starts still runs after it. | Avoids duplicating a sync that just ran, without cancelling queued work. |
+| Does a refresh index images? | Yes, as any sync does. | Excluding them needs a per-run switch inside indexing; search priority (5.3) already bounds a refresh's cost to a search at one model call. |
+| Does a refresh end with a reconcile? | No: the refresh sync only. | A reconcile is a full pass and can't fit the budget; the untimed scheduled run keeps it. |
+| Does a refresh bypass the `RECONCILE` upgrade? | Yes: `SyncAllSites.refresh` always uses `INCREMENTAL` (catalog AC-CAT-42). | Same reason. A site with no checkpoint gets a full listing without withdrawals. |
+| Does `get_post` trigger a refresh? | No. | It reads a post the agent found by searching, and that search already requested one. |
+| Query priority mechanism | A **fair** `ModelGate` (`new ReentrantLock(true)`), not an explicit query-first gate. `gemma2-server` uses a `ModelGate` in place of its `MODEL_LOCK`. | A documented JDK behaviour, no new caller API, and with one indexing thread it gives the same bound without starving indexing. |
+| Does query priority need finer `onnx` (or `gemma2-server`) model calls? | No: a per-provider bound is accepted (one post's batch for both). | Keeps ADR 0005's batching and the server's batch request; BGE-small posts are fast. Revisit if a measured post takes over about 1 s. |
+| Are the timebox and interval configurable? | No: constants. | Owner ruling; lean scope. |
+| What does a refresh log? | Only a site's report that published, revised or withdrew a post, or failed (`FAILED`, `PARTIAL`); nothing for a refresh that found nothing new. Scheduled and startup runs log every site, as before. | Owner ruling: a refresh can run every 5 minutes during agent use, and a line per site each time would be noise. |
 
 Settled in phase 1 (approved by the owner 2026-12-03; app.md 3.10, ADR 0012). The owner kept 74 and 76 distinct, ruled that
 `PARENT_GONE` exits with 0, and chose one stop port per context (`SyncStop`, `ReconcileStop`) over a `shared` package, keeping
