@@ -1,6 +1,7 @@
 package nz.sounie.blogmcp.catalog.adapter.out;
 
 import java.util.Optional;
+import nz.sounie.blogmcp.catalog.domain.sync.SourceUnavailable;
 
 /**
  * When a platform listing has more pages. Chosen once per response: a usable reported total is
@@ -56,13 +57,21 @@ sealed interface PagingRule {
   record EmptyPageStalls(PagingRule rule) implements PagingRule {
     @Override
     public boolean hasMore(int reached, int received) {
-      throw new UnsupportedOperationException("not implemented yet");
+      boolean more = rule.hasMore(reached, received);
+      if (more && received == 0) {
+        throw new SourceUnavailable(
+            "Blogger feed returned no entries at start-index "
+                + (reached + 1)
+                + " before its reported total was reached");
+      }
+      return more;
     }
   }
 
   /**
-   * A short page always ends the listing, whatever the wrapped rule says. Blogger: paging stops on
-   * a page of fewer than {@code pageSize} entries even when a total is reported.
+   * A short page always ends the listing, whatever the wrapped rule says. Blogger changes listings:
+   * paging stops on a page of fewer than {@code pageSize} entries even when a total is reported
+   * (catalog.md 3.8, Q19).
    */
   record ShortPageEnds(PagingRule rule, int pageSize) implements PagingRule {
     @Override

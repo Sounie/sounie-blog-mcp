@@ -96,7 +96,8 @@ public final class WordPressSource implements BlogSource {
    */
   @Override
   public PostPresence presenceOf(Site site, SourcePostId id, SyncStop stop) {
-    throw new UnsupportedOperationException("not implemented yet");
+    return http.presence(
+        apiBase.apply(site), POSTS + "/" + JsonHttp.pathSegment(id), Map.of("_fields", "id"), stop);
   }
 
   /** A posts listing is a JSON array; anything else is not a listing (catalog.md 3.4). */

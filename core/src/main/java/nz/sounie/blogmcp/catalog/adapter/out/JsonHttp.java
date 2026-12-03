@@ -19,6 +19,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import nz.sounie.blogmcp.catalog.application.PostPresence;
 import nz.sounie.blogmcp.catalog.application.SyncStop;
+import nz.sounie.blogmcp.catalog.domain.post.SourcePostId;
 import nz.sounie.blogmcp.catalog.domain.sync.SourceUnavailable;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -28,8 +29,9 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * GETs JSON from a blog platform (catalog.md 3.7). Each request attempt is bounded in time (the
  * whole response, body included) and size; a transient failure is retried under the retry policy,
- * and no attempt or pause starts once the sync stop is requested. Every failure that is final
- * becomes {@link SourceUnavailable}.
+ * and no attempt or pause starts once the sync stop is requested. On a listing request ({@link
+ * #get}) every failure that is final becomes {@link SourceUnavailable}; a withdrawal confirmation
+ * ({@link #presence}) reads it as a {@link PostPresence} instead (catalog.md 3.9).
  */
 final class JsonHttp {
 
@@ -85,7 +87,8 @@ final class JsonHttp {
    * an HTTP or transport failure.
    */
   PostPresence presence(URI base, String path, Map<String, String> query, SyncStop stop) {
-    throw new UnsupportedOperationException("not implemented yet");
+    HttpRequest request = request(base, path, query);
+    return retry.run(() -> attempt(request), pause, stop).presence();
   }
 
   private HttpRequest request(URI base, String path, Map<String, String> query) {
@@ -153,6 +156,14 @@ final class JsonHttp {
     } catch (JacksonException e) {
       throw new SourceUnavailable("Unreadable JSON from " + uri, e);
     }
+  }
+
+  /**
+   * A source post ID as one URL path segment: encoded, so that an ID can never reach another
+   * resource. The platforms' IDs are digits, which are unchanged.
+   */
+  static String pathSegment(SourcePostId id) {
+    return URLEncoder.encode(id.value(), StandardCharsets.UTF_8);
   }
 
   private static String withoutTrailingSlash(String base) {

@@ -1,5 +1,7 @@
 package nz.sounie.blogmcp.catalog.adapter.out;
 
+import java.util.Set;
+
 /** What a sync response's status means for the attempt (catalog.md 3.7). */
 enum ResponseStatus {
   /** 200: read the body. */
@@ -16,7 +18,7 @@ enum ResponseStatus {
   GONE {
     @Override
     AttemptOutcome outcome(ReceivedResponse response) {
-      throw new UnsupportedOperationException("not implemented yet");
+      return new AttemptOutcome.Gone(response.httpStatus());
     }
   },
   /** 5xx: worth retrying. */
@@ -35,11 +37,15 @@ enum ResponseStatus {
   };
 
   private static final int OK_STATUS = 200;
+  private static final Set<Integer> GONE_STATUSES = Set.of(401, 403, 404, 410);
   private static final int SERVER_ERRORS = 500;
 
   static ResponseStatus of(int statusCode) {
     if (statusCode == OK_STATUS) {
       return OK;
+    }
+    if (GONE_STATUSES.contains(statusCode)) {
+      return GONE;
     }
     return statusCode >= SERVER_ERRORS ? TRANSIENT : PERMANENT;
   }

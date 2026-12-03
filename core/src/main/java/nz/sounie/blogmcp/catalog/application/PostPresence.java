@@ -6,21 +6,31 @@ package nz.sounie.blogmcp.catalog.application;
  */
 public enum PostPresence {
   /** HTTP 401, 403, 404 or 410: the public can't read the post, so it is withdrawn. */
-  GONE,
+  GONE {
+    @Override
+    void settle(Runnable withdraw) {
+      withdraw.run();
+    }
+  },
   /** HTTP 200: the post is still there, so it is kept. */
   PRESENT,
   /** Any other permanent answer: the post is kept. */
   UNCONFIRMED,
   /** Retries exhausted, or a stop prevented an attempt: the post is kept and the pass ends. */
-  UNREACHABLE;
+  UNREACHABLE {
+    @Override
+    boolean endsPass() {
+      return true;
+    }
+  };
 
   /** Runs {@code withdraw} only when the post is confirmed gone. */
   void settle(Runnable withdraw) {
-    throw new UnsupportedOperationException("not implemented yet");
+    // Every answer other than GONE keeps the post.
   }
 
   /** Whether this answer ends the confirmation pass. */
   boolean endsPass() {
-    throw new UnsupportedOperationException("not implemented yet");
+    return false;
   }
 }

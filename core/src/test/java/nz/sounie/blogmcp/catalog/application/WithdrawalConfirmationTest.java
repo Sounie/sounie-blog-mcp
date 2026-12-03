@@ -84,6 +84,17 @@ class WithdrawalConfirmationTest {
   }
 
   @Test
+  @DisplayName("AC-CAT-57: numeric post IDs of different widths are confirmed in numeric order")
+  void numeric_post_ids_of_different_widths_are_in_numeric_order() {
+    givenStored("1000", "100", "99", "101");
+    givenListed("101");
+
+    confirmation().confirm(SOUNIE_WP, listing);
+
+    assertThat(source.confirmedPostIds()).containsExactlyElementsOf(wpIds("99", "100", "1000"));
+  }
+
+  @Test
   @DisplayName("AC-CAT-55: a post confirmed gone is withdrawn as no longer listed")
   void withdraws_a_post_confirmed_gone() {
     givenStored("101", "102", "103");

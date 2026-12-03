@@ -44,7 +44,7 @@ sealed interface AttemptOutcome {
 
     @Override
     public PostPresence presence() {
-      throw new UnsupportedOperationException("not implemented yet");
+      return PostPresence.PRESENT;
     }
 
     @Override
@@ -67,9 +67,10 @@ sealed interface AttemptOutcome {
       throw new SourceUnavailable(reason + " (after " + RetryPolicy.SYNC.attempts() + " attempts)");
     }
 
+    /** Reached only once every attempt has failed: the answer couldn't be obtained. */
     @Override
     public PostPresence presence() {
-      throw new UnsupportedOperationException("not implemented yet");
+      return PostPresence.UNREACHABLE;
     }
   }
 
@@ -83,7 +84,7 @@ sealed interface AttemptOutcome {
 
     @Override
     public PostPresence presence() {
-      throw new UnsupportedOperationException("not implemented yet");
+      return PostPresence.UNCONFIRMED;
     }
   }
 
@@ -95,12 +96,12 @@ sealed interface AttemptOutcome {
 
     @Override
     public Succeeded body() {
-      throw new UnsupportedOperationException("not implemented yet");
+      throw new SourceUnavailable(reason);
     }
 
     @Override
     public PostPresence presence() {
-      throw new UnsupportedOperationException("not implemented yet");
+      return PostPresence.GONE;
     }
   }
 
@@ -114,7 +115,7 @@ sealed interface AttemptOutcome {
 
     @Override
     public PostPresence presence() {
-      throw new UnsupportedOperationException("not implemented yet");
+      return PostPresence.UNREACHABLE;
     }
   }
 }
