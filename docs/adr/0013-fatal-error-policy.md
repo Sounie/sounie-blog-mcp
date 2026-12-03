@@ -38,8 +38,11 @@ Owner rulings, 2026-12-03:
 4. **One escalation callback.** Both containing sites hand whatever they catch to `ErrorSeverity.escalationTo(session)` (a
    `Consumer<Throwable>`, so `app.mcp` still never depends on `app`), **before** logging it, so a second `OutOfMemoryError`
    while logging can't prevent the exit.
-5. **The tool reply is still produced.** The handler returns its tool error to the SDK; the shutdown sequence closes the server
-   gracefully afterwards. A test against the real SDK proves the reply is written before the stream closes (app.md AC-APP-73).
+5. **The tool reply is best effort.** The handler still returns its tool error to the SDK, but the session has already ended,
+   so `main` closes the server at the same time, and nothing orders the two. The reply is written if it gets out before the
+   stream closes. Otherwise the client sees the server exit with status 70, which MCP clients already handle as a server crash.
+   Either way nothing hangs (app.md AC-APP-73). Ordering the reply first would need a wait for calls in flight, or a hook on
+   the sent response with a fallback. We judged that too much machinery for a rare failure that ends the process anyway.
 
 ## Alternatives considered
 - **Log and keep going for every `Error`.** Rejected: after an `OutOfMemoryError` or an `InternalError` the JVM may be unable to
