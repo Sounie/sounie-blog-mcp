@@ -6,10 +6,17 @@ import java.time.Duration;
 @FunctionalInterface
 interface Pause {
 
-  /** Sleeps for the duration. */
+  /**
+   * Sleeps for the duration. An interrupt (which the job never sends, ADR 0012) ends the sleep and
+   * stays set, so the next attempt ends at once as a permanent failure.
+   */
   Pause SLEEP =
       duration -> {
-        throw new UnsupportedOperationException("not implemented yet");
+        try {
+          Thread.sleep(duration);
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+        }
       };
 
   void pause(Duration duration);

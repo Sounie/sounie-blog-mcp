@@ -156,9 +156,13 @@ one. Nothing is left half-written either way, because every save is an atomic fi
 
 | Step | Unit | What one unit does |
 |---|---|---|
-| Sync | **a page** | Fetch one source page. A page fetch writes nothing. |
+| Sync | **a page** | Fetch one source page: one or more HTTP requests, each with up to 3 attempts of at most 10 s (whole response, body included), 1 s and 2 s apart, and at most 16 MiB of body. No attempt or pause starts once a stop is requested. At most 50 pages per site per sync. A page fetch writes nothing. |
 | Sync | **a post** (one entry of a page, or one withdrawal) | Save the post to the catalog, publish its event, and index it: chunk, embed (passages, and images for an image-capable provider) and save its index entry. |
 | Reconcile | **a post** (one index decision) | Add, re-embed, refresh metadata, exclude or remove one entry, and save it. |
+
+Inside a page fetch, the stop is also consulted before every request attempt and every pause between attempts
+(catalog.md 3.7). So after a stop a page fetch ends within the attempt in flight (at most 10 s), and the site
+reports `FAILED` or `PARTIAL` if that attempt failed.
 
 - A stopped sync behaves like a `PARTIAL` one. The checkpoint moves only where
   `ChangeOrder.afterPageHandled` allows it (oldest-first sources, after each fully handled page); it never
@@ -197,7 +201,8 @@ one. Nothing is left half-written either way, because every save is an atomic fi
 - **Timebox** (`RefreshTimebox`, a `SyncStop`): **5 seconds** from the refresh's start, or the app's stop
   request, whichever comes first. The refresh stops at the next unit boundary (5.1): the post in flight
   finishes and is saved, and the site reports `STOPPED`. Unfinished work is left for the next refresh or the
-  scheduled run. It can overrun by one unit (a page fetch, or a post with its images).
+  scheduled run. It can overrun by one unit: a post with its images, or the attempt in flight of a page
+  fetch (at most 10 s), since no retry or pause starts after the budget is spent (catalog.md 3.7).
 - Scheduled runs are not timeboxed, and keep their fixed delay.
 - **Logging:** quiet. A refresh writes a site's stderr line only when that site published, revised or withdrew a
   post, or its sync failed; a refresh that found nothing new writes nothing.
@@ -234,8 +239,9 @@ the embedder is drained (section 7), every call is refused, queries included.
    next start.
 
 The job is **never interrupted**: an interrupt can abort a file write half-way, which is what this stop
-avoids. A page fetch in flight is awaited within the same bound; it writes nothing, so if the bound passes
-the process exits around it (phase 3 bounds the fetch itself).
+avoids. A page fetch in flight is awaited within the same bound. Once the stop is requested it makes no
+further attempt and no pause, so it ends within the attempt in flight, at most 10 s (catalog.md 3.7). It
+writes nothing, so if the bound is reached the process exits around it.
 
 Phase 1 builds this stop-between-units mechanism once (app.md 3.10, ADR 0012). It is one port per context,
 `catalog.application.SyncStop` and `search.application.ReconcileStop`, both implemented by the app's
@@ -370,14 +376,30 @@ SDK, and that call may get no reply, but the session end is already recorded and
 | A fatal error (`VirtualMachineError`) in a job step | Logged; `FATAL_ERROR`, shutdown sequence, status 70; the client restarts the server. | As target. | 2 |
 | A contained `Error` in a tool handler | Generic tool-error reply; the next call is answered. | As target. | 2 |
 | A fatal error in a tool handler | Generic tool-error reply, then `FATAL_ERROR`, shutdown sequence, status 70. | As target. | 2 |
-| An HTTP stall while syncing (slow or trickling body) | A per-attempt timeout covers the whole response, body included; caps on response size and page count. | `JsonHttp`'s 30 s request timeout stops once headers arrive; a trickling body can hold the only job thread indefinitely, delaying every later run. | 3 |
-| A transient source failure (timeout, connection reset, 5xx) | Bounded retry with backoff; exhausted retries are `SourceUnavailable`, so the run is `PARTIAL` and nothing is withdrawn. | One attempt; `SourceUnavailable` gives `FAILED` or `PARTIAL`. | 3 |
+| An HTTP stall while syncing (slow or trickling body) | A per-attempt timeout of 10 s covers the whole response, body included (connect 5 s); the attempt is a transient failure and is retried; caps on response size (16 MiB) and page count (50). | As target. | 3 |
+| A transient source failure (timeout, connection reset, 5xx) | Bounded retry with backoff: 3 attempts, 1 s and 2 s pauses; only transport failures and 5xx are retried, 408 and 429 are not; no pause or retry after a stop. Exhausted retries are `SourceUnavailable`, so the site's sync is `FAILED` or `PARTIAL` and nothing is withdrawn. | As target. | 3 |
+| A response over 16 MiB | Cut off, not read in full, not retried; the site's sync is `FAILED` or `PARTIAL`, nothing withdrawn. | As target. | 3 |
+| A source that keeps reporting more pages | The sync stops after 50 pages as `PARTIAL`; nothing withdrawn; an oldest-first source continues from its checkpoint next time. | As target. | 3 |
 | A search waits behind indexing | Waits for at most one model call. | As target. | 6 |
 | A newly published post | A search requests a refresh; a follow-up search finds it. | As target. | 6 |
 
 ## 10. Open decisions
 
 None open.
+
+Settled in phase 3 (approved by the owner 2026-12-04; catalog.md 3.7, ADR 0015). The owner ruled that retries consult the
+stop, that 408 and 429 are not retried ("Given time sensitivity of processing, retrying when rate limited is not sensible"),
+and that reaching the page limit is `PARTIAL`.
+
+| Decision | Settled as | Reason |
+|---|---|---|
+| Per-attempt timeout | **10 s** over the whole response, body included; connect **5 s**. | A trickling or endless body can no longer hold the job thread. |
+| Retries | **3 attempts**, pauses **1 s and 2 s** (doubling, cap 4 s), no jitter. | One client, one request at a time; a blip or reset connection no longer fails a site's sync. |
+| What is transient | Transport failures (timeout included) and 5xx only; **408 and 429 are not retried**. | Owner ruling: processing is time-sensitive, and the next run tries again. |
+| Retries and the stop | The stop is consulted before every pause and every attempt. | After a stop a page fetch costs at most the attempt in flight (10 s), within the shutdown bound and the refresh timebox. |
+| Response size limit | **16 MiB**; a larger body is cut off and not retried. | Bounds the buffer per response. |
+| Page limit | **50 pages** per site per sync, giving `PARTIAL`. | A source that always reports another page is not followed for ever, and the sync is never falsely `COMPLETED`. |
+| Per-site deadline | None. | Scheduled runs are independent of user requests; searches never wait on the job thread. |
 
 Settled in phase 6 (approved by the owner 2026-12-03; app.md 3.12, ADR 0014). The owner ruled that the timebox and the interval
 are constants, not settings; that requests inside the window are dropped, not deferred; that `gemma2-server` keeps one request per
