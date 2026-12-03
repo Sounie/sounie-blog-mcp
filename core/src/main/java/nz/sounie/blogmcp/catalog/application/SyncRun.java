@@ -38,6 +38,7 @@ final class SyncRun {
   private final SyncCheckpointRepository checkpoints;
   private final IntegrationEventPublisher events;
   private final PostWithdrawals withdrawals;
+  private final WithdrawalConfirmation confirmation;
   private final Clock clock;
   private final SyncStop stop;
 
@@ -73,6 +74,9 @@ final class SyncRun {
     this.checkpoints = checkpoints;
     this.events = events;
     this.withdrawals = new PostWithdrawals(posts, events);
+    this.confirmation =
+        new WithdrawalConfirmation(
+            WithdrawalConfirmation.PER_SYNC, source, posts, withdrawals, stop);
     this.clock = clock;
     this.stop = stop;
     this.checkpoint = checkpoints.find(site.id()).orElseGet(() -> SyncCheckpoint.start(site.id()));
@@ -83,13 +87,23 @@ final class SyncRun {
     try {
       fetchPages();
     } catch (SourceUnavailable e) {
-      SyncOutcome outcome = pagesFetched == 0 ? SyncOutcome.FAILED : SyncOutcome.PARTIAL;
-      return report(outcome, Optional.of(e.getMessage()));
+      return pagesFetched == 0 ? failed(e.getMessage()) : partial(e.getMessage());
     }
     // A page left unhandled means a stop came first; the PARTIAL rules apply (app.md 3.10).
     return unhandledPage
         .map(page -> report(SyncOutcome.STOPPED, Optional.empty()))
         .orElseGet(this::complete);
+  }
+
+  /** No page was handled: nothing to confirm, since every stored post would be unlisted. */
+  private SyncReport failed(String error) {
+    return report(SyncOutcome.FAILED, Optional.of(error));
+  }
+
+  /** Some pages were handled: a reconcile withdraws only unlisted posts confirmed gone (3.9). */
+  private SyncReport partial(String error) {
+    mode.afterPartialRun(this::withdrawConfirmedUnlistedPosts);
+    return report(SyncOutcome.PARTIAL, Optional.of(error));
   }
 
   private SyncReport complete() {
@@ -270,20 +284,35 @@ final class SyncRun {
 
   // --- reconcile -------------------------------------------------------------------------------
 
-  /** After a complete reconcile, withdraws unlisted posts unless the listing cannot be trusted. */
+  /**
+   * After a complete reconcile, withdraws the unlisted posts the source confirms gone, unless the
+   * listing cannot be trusted, and then marks the site reconciled.
+   */
   private void reconcile() {
+    afterWithdrawalDecision(this::markReconciled);
+  }
+
+  /** After a partial reconcile: the same withdrawals, but the site is not marked reconciled. */
+  private void withdrawConfirmedUnlistedPosts() {
+    afterWithdrawalDecision(() -> {});
+  }
+
+  /** Runs the confirmation pass and then {@code afterwards}, unless withdrawals are suppressed. */
+  private void afterWithdrawalDecision(Runnable afterwards) {
     switch (listing.withdrawalDecision()) {
-      case WithdrawalDecision.Withdraw _ -> withdrawUnlistedPosts();
+      case WithdrawalDecision.Withdraw _ -> confirmUnlistedPosts(afterwards);
       case WithdrawalDecision.Suppress suppress -> warn(suppress.warning(), suppress.detail());
     }
   }
 
-  private void withdrawUnlistedPosts() {
-    posts.findIdsBySite(site.id()).stream()
-        .filter(id -> !listing.lists(id.sourcePostId()))
-        .map(posts::findById)
-        .flatMap(Optional::stream)
-        .forEach(post -> withdraw(post, WithdrawalReason.NO_LONGER_LISTED));
+  private void confirmUnlistedPosts(Runnable afterwards) {
+    WithdrawalConfirmation.Tally tally = confirmation.confirm(site, listing);
+    withdrawn += tally.withdrawn();
+    tally.warning().ifPresent(warnings::add);
+    afterwards.run();
+  }
+
+  private void markReconciled() {
     checkpoint.markReconciled(clock.instant());
     checkpoints.save(checkpoint);
   }

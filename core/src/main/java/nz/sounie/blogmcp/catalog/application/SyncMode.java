@@ -23,6 +23,11 @@ public enum SyncMode {
     void afterCompleteRun(Runnable reconcile) {
       reconcile.run();
     }
+
+    @Override
+    void afterPartialRun(Runnable withdrawConfirmed) {
+      withdrawConfirmed.run();
+    }
   };
 
   /** Where the source listing starts: from the checkpoint, or everything when empty. */
@@ -37,6 +42,6 @@ public enum SyncMode {
    * Runs the withdrawal step after a {@code PARTIAL} run, in reconcile mode only (catalog.md 3.9).
    */
   void afterPartialRun(Runnable withdrawConfirmed) {
-    // Not implemented yet (phase 4 red step).
+    // An incremental sync never withdraws unlisted posts.
   }
 }

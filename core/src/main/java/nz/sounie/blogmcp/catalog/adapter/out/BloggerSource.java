@@ -75,10 +75,10 @@ public final class BloggerSource implements BlogSource {
     List<JsonNode> entries = feed.path("entry").values().stream().toList();
     BloggerEntryMapper mapper = new BloggerEntryMapper(site, htmlToText);
     PagingRule paging =
-        new PagingRule.ShortPageEnds(
+        pagingRule(
+            changedSince,
             PagingRule.from(
-                feed.path("openSearch$totalResults").path(TEXT).asStringOpt(), MAX_RESULTS),
-            MAX_RESULTS);
+                feed.path("openSearch$totalResults").path(TEXT).asStringOpt(), MAX_RESULTS));
     return new SourcePage(
         entries.stream().map(mapper::map).toList(), nextCursor(cursor, entries.size(), paging));
   }
@@ -89,7 +89,8 @@ public final class BloggerSource implements BlogSource {
    */
   @Override
   public PostPresence presenceOf(Site site, SourcePostId id, SyncStop stop) {
-    throw new UnsupportedOperationException("not implemented yet");
+    return http.presence(
+        apiBase.apply(site), FEED + "/" + JsonHttp.pathSegment(id), Map.of("alt", "json"), stop);
   }
 
   /** The {@code feed} object; anything else is not a listing, so the source is unavailable. */
@@ -109,9 +110,17 @@ public final class BloggerSource implements BlogSource {
   }
 
   /**
-   * The total counts entries; the listing has been read up to the last entry received. The rule
-   * ({@link PagingRule.ShortPageEnds}) also ends the listing on a short page.
+   * Which rule this page is judged by (catalog.md 3.8). A changes listing ({@code changedSince}
+   * present) still ends at a short page, whatever the total says (Q19). A full listing follows the
+   * reported total, and an empty page before it is reached stalls the listing.
    */
+  private static PagingRule pagingRule(Optional<Instant> changedSince, PagingRule byTotal) {
+    return changedSince
+        .<PagingRule>map(since -> new PagingRule.ShortPageEnds(byTotal, MAX_RESULTS))
+        .orElseGet(() -> new PagingRule.EmptyPageStalls(byTotal));
+  }
+
+  /** The total counts entries; the listing has been read up to the last entry received. */
   private static Optional<PageCursor> nextCursor(
       PageCursor cursor, int received, PagingRule paging) {
     int nextIndex = cursor.value() + received;

@@ -157,6 +157,7 @@ one. Nothing is left half-written either way, because every save is an atomic fi
 | Step | Unit | What one unit does |
 |---|---|---|
 | Sync | **a page** | Fetch one source page: one or more HTTP requests, each with up to 3 attempts of at most 10 s (whole response, body included), 1 s and 2 s apart, and at most 16 MiB of body. No attempt or pause starts once a stop is requested. At most 50 pages per site per sync. A page fetch writes nothing. |
+| Sync (reconcile mode) | **a withdrawal confirmation** | One `GET` for one unlisted post's own resource, with a page fetch's limits: up to 3 attempts of at most 10 s, 1 s and 2 s apart, at most 16 MiB, and no attempt or pause once a stop is requested. If the source answers 401, 403, 404 or 410, the post is withdrawn as one *post* unit. Any other answer keeps the post. At most 25 per site per sync, after a `COMPLETED` or `PARTIAL` listing. The pass ends at the first answer that couldn't be obtained (retries exhausted or stopped). |
 | Sync | **a post** (one entry of a page, or one withdrawal) | Save the post to the catalog, publish its event, and index it: chunk, embed (passages, and images for an image-capable provider) and save its index entry. |
 | Reconcile | **a post** (one index decision) | Add, re-embed, refresh metadata, exclude or remove one entry, and save it. |
 
@@ -164,11 +165,14 @@ Inside a page fetch, the stop is also consulted before every request attempt and
 (catalog.md 3.7). So after a stop a page fetch ends within the attempt or pause in flight (at most 10 s, or
 2 s for a pause). If the page couldn't be read in full, the site reports `FAILED` (first page) or `PARTIAL`, not
 `STOPPED`. That includes a page whose listing arrived but whose WordPress tag lookup the stop skipped.
+The stop is also checked before each withdrawal confirmation. A stop during the confirmation pass ends it: posts
+already confirmed gone stay withdrawn, the rest are kept, and the site keeps its listing's outcome.
 
 - A stopped sync behaves like a `PARTIAL` one. The checkpoint moves only where
   `ChangeOrder.afterPageHandled` allows it (oldest-first sources, after each fully handled page); it never
-  moves for a partially handled page, `afterLastPage` never runs, and in `RECONCILE` mode neither the
-  withdrawal of unlisted posts nor `markReconciled` happens.
+  moves for a partially handled page, `afterLastPage` never runs, and in `RECONCILE` mode no withdrawal
+  confirmation is made, no unlisted post is withdrawn, and `markReconciled` doesn't happen. A `PARTIAL`
+  reconcile, unlike a stopped one, does confirm its unlisted posts (catalog.md 3.9).
 - A stopped reconcile releases the index write lock it holds for the run. The posts it did not reach are
   picked up by the next reconcile; the next session's startup reconcile always runs first.
 - Work not yet started is left for the next refresh, scheduled run or start. Nothing is queued across
@@ -380,15 +384,28 @@ SDK, and that call may get no reply, but the session end is already recorded and
 | A contained `Error` in a tool handler | Generic tool-error reply; the next call is answered. | As target. | 2 |
 | A fatal error in a tool handler | Generic tool-error reply, then `FATAL_ERROR`, shutdown sequence, status 70. | As target. | 2 |
 | An HTTP stall while syncing (slow or trickling body) | A per-attempt timeout of 10 s covers the whole response, body included (connect 5 s); the attempt is a transient failure and is retried; caps on response size (16 MiB) and page count (50). | As target. | 3 |
-| A transient source failure (timeout, connection reset, 5xx) | Bounded retry with backoff: 3 attempts, 1 s and 2 s pauses; only transport failures and 5xx are retried, 408 and 429 are not; no pause or retry after a stop. Exhausted retries are `SourceUnavailable`, so the site's sync is `FAILED` or `PARTIAL` and nothing is withdrawn. | As target. | 3 |
-| A response over 16 MiB | Cut off, not read in full, not retried; the site's sync is `FAILED` or `PARTIAL`, nothing withdrawn. | As target. | 3 |
-| A source that keeps reporting more pages | The sync stops after 50 pages as `PARTIAL`; nothing withdrawn; an oldest-first source continues from its checkpoint next time. | As target. | 3 |
+| A transient source failure (timeout, connection reset, 5xx) | Bounded retry with backoff: 3 attempts, 1 s and 2 s pauses; only transport failures and 5xx are retried, 408 and 429 are not; no pause or retry after a stop. Exhausted retries are `SourceUnavailable`, so the site's sync is `FAILED` or `PARTIAL` and only unlisted posts the source confirms gone (401, 403, 404 or 410) are withdrawn, at most 25 checked. | As target. | 3 |
+| A response over 16 MiB | Cut off, not read in full, not retried; the site's sync is `FAILED` or `PARTIAL`, only unlisted posts the source confirms gone (401, 403, 404 or 410) are withdrawn, at most 25 checked. | As target. | 3 |
+| A source that keeps reporting more pages | The sync stops after 50 pages as `PARTIAL`; only unlisted posts the source confirms gone (401, 403, 404 or 410) are withdrawn, at most 25 checked; an oldest-first source continues from its checkpoint next time. | As target. | 3 |
+| A Blogger page shorter than 150 entries, or an empty one, while the reported total says more | A full listing keeps paging from the next start-index. An empty page before the total is `SourceUnavailable`, so the run is `PARTIAL`. Unlisted posts are withdrawn only when confirmed gone. | As target. | 4 |
 | A search waits behind indexing | Waits for at most one model call. | As target. | 6 |
 | A newly published post | A search requests a refresh; a follow-up search finds it. | As target. | 6 |
 
 ## 10. Open decisions
 
 None open.
+
+Settled in phase 4 (approved by the owner 2026-12-04; catalog.md 3.8 and 3.9, ADR 0016). The owner ruled that a withdrawn
+post the source can confirm gone should leave the local index, that 401 and 403 mean the post should no longer be
+searchable, and that the incremental listing is unchanged.
+
+| Decision | Settled as | Reason |
+|---|---|---|
+| Withdrawing unlisted posts | Confirmed first, on every reconcile (`COMPLETED` or `PARTIAL`): **401, 403, 404 or 410** means gone, anything else keeps the post. | A listing that missed a live post (a short page, an offset shift) no longer withdraws it, and deletions are honoured even when a listing can't complete. |
+| Confirmation bound | At most **25** per site per sync, in ascending post ID order. | Far above the deletions expected between daily reconciles; a partial reconcile adds seconds, not minutes. |
+| End of the pass | The first answer that couldn't be obtained (retries exhausted, or stopped) ends it. | A failing source costs one extra retry chain (at most 33 s), not 25. |
+| Full Blogger listing | Follows the reported total; an empty page before it is `SourceUnavailable`. | A short page no longer ends the listing early. |
+| Incremental Blogger listing | Unchanged: a short or empty page ends it. | No withdrawal follows from it, and whether the total respects `updated-min` isn't documented. |
 
 Settled in phase 3 (approved by the owner 2026-12-04; catalog.md 3.7, ADR 0015). The owner ruled that retries consult the
 stop, that 408 and 429 are not retried ("Given time sensitivity of processing, retrying when rate limited is not sensible"),
