@@ -788,4 +788,86 @@ class BlogMcpToolsTest {
       assertThat(structured(next)).containsEntry("found", true);
     }
   }
+
+  /**
+   * AC-APP-79: the search tools request a refresh after answering; {@code get_post} doesn't. The
+   * refresh request is a recording {@code Runnable}; each request records how many queries the fake
+   * query embedder had embedded at that moment.
+   */
+  @Nested
+  class RefreshRequestsFromSearches {
+
+    private static final ImagePixels QUERY_PIXELS = InMemoryImageSource.pixels(9);
+
+    @TempDir Path dir;
+
+    private final List<Integer> queriesEmbeddedAtEachRequest = new CopyOnWriteArrayList<>();
+    private final InMemoryQueryImageSource queryImages = new InMemoryQueryImageSource();
+    private final BlogMcpTools refreshingTools =
+        new BlogMcpTools(
+                new SearchPosts(index, embedder),
+                new GetPost(posts),
+                SiteChoices.of(List.of("sounie-wp", "elegant")),
+                new PrintStream(stderr, true, StandardCharsets.UTF_8),
+                error -> {},
+                () -> queriesEmbeddedAtEachRequest.add(embedder.queries().size()))
+            .withImageSearch(new FindPostsLikeImage(index, embedder, queryImages));
+
+    private CallToolResult call(String tool, Map<String, Object> arguments) {
+      return refreshingTools.specifications().stream()
+          .filter(spec -> spec.tool().name().equals(tool))
+          .findFirst()
+          .orElseThrow()
+          .callHandler()
+          .apply(null, request(tool, arguments));
+    }
+
+    @Test
+    @DisplayName("AC-APP-79: search_posts requests one refresh, after the query is embedded")
+    void search_posts_requests_a_refresh_after_answering() {
+      givenIndexed("elegant:1", Instant.parse("2024-05-01T00:00:00Z"), "Records", chunk("x", 0.9));
+
+      CallToolResult result = call("search_posts", Map.of("query", "records in java"));
+
+      assertThat(isError(result)).isFalse();
+      assertThat(queriesEmbeddedAtEachRequest)
+          .as("queries embedded when each refresh request was made")
+          .containsExactly(1);
+    }
+
+    @Test
+    @DisplayName("AC-APP-79: find_posts_like_image requests one refresh")
+    void find_posts_like_image_requests_a_refresh() throws IOException {
+      embedder.assignImage(QUERY_PIXELS, Vectors.query());
+      Path swan = Files.write(dir.resolve("swan.png"), new byte[100]);
+      queryImages.reading(swan, QUERY_PIXELS);
+
+      CallToolResult result = call("find_posts_like_image", Map.of("image", swan.toString()));
+
+      assertThat(isError(result)).isFalse();
+      assertThat(embedder.imageCalls()).as("the image was embedded").hasSize(1);
+      assertThat(queriesEmbeddedAtEachRequest).as("refresh requests").hasSize(1);
+    }
+
+    @Test
+    @DisplayName("AC-APP-79: a search_posts tool error also requests one refresh")
+    void a_search_tool_error_also_requests_a_refresh() {
+      CallToolResult result = call("search_posts", Map.of("query", ""));
+
+      assertThat(isError(result)).isTrue();
+      assertThat(queriesEmbeddedAtEachRequest).as("refresh requests").containsExactly(0);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"sounie-wp:123", "sounie-wp:999"})
+    @DisplayName("AC-APP-79: get_post, for a stored or an unknown post, requests no refresh")
+    void get_post_requests_no_refresh(String reference) {
+      posts.save(aSnapshot().sourcePostId("123").title("Hello").buildStoredPost());
+
+      CallToolResult result = call("get_post", Map.of("post", reference));
+
+      assertThat(isError(result)).isFalse();
+      assertThat(queriesEmbeddedAtEachRequest).as("refresh requests").isEmpty();
+    }
+  }
 }

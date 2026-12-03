@@ -11,6 +11,13 @@ public interface JobTimer {
   void runNowThenEvery(Duration delay, Runnable job);
 
   /**
+   * Runs the task once on the same thread as the job, as soon as no run is in progress. Returns at
+   * once, never overlaps a run, does not move the fixed-delay schedule, and is silently ignored
+   * once the timer is stopping (app.md 3.12).
+   */
+  void runOnce(Runnable task);
+
+  /**
    * Starts no further run, never interrupts the running one, and waits up to the bound for it to
    * return (app.md 3.10).
    */

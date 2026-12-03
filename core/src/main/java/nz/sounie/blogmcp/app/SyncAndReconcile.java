@@ -6,6 +6,7 @@ import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import nz.sounie.blogmcp.catalog.application.SyncMode;
+import nz.sounie.blogmcp.catalog.application.SyncStop;
 
 /**
  * One background run of steps, in sequence on one thread (app.md 3.4). The startup run reconciles,
@@ -74,6 +75,32 @@ public final class SyncAndReconcile implements Runnable {
         new AtomicReference<>(
             List.of(
                 reconcileStep, new Step("sync", () -> sync.accept(firstRunMode)), reconcileStep));
+  }
+
+  /**
+   * As above, with the refresh step that {@link #refresh(SyncStop)} runs (app.md 3.12).
+   *
+   * @param refresh the refresh sync, given the refresh's timebox ({@code SyncAllSites::refresh}
+   *     with quiet logging, in production)
+   */
+  public SyncAndReconcile(
+      Consumer<SyncMode> sync,
+      Consumer<SyncStop> refresh,
+      Runnable reconcile,
+      SyncMode firstRunMode,
+      StopRequest stop,
+      Consumer<Throwable> escalation,
+      PrintStream errors) {
+    this(sync, reconcile, firstRunMode, stop, escalation, errors);
+  }
+
+  /**
+   * A refresh run: one step, the refresh sync under the given timebox, isolated like any step, and
+   * skipped once the app's stop is requested. It does not change which run {@link #run()} runs
+   * next.
+   */
+  public void refresh(SyncStop timebox) {
+    throw new UnsupportedOperationException("not implemented yet: phase 6, AC-APP-77");
   }
 
   /** Runs this run's steps in turn; once a stop is requested, no further step starts. */

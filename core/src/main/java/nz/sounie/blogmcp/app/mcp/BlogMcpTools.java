@@ -61,6 +61,24 @@ public final class BlogMcpTools {
     this(searchPosts, getPost, Optional.empty(), sites, errors, escalation);
   }
 
+  /**
+   * The text-only tools, also making a refresh request after each search (app.md 3.12): {@code
+   * search_posts} and {@code find_posts_like_image} call it once, after their outcome is computed,
+   * whatever it is; {@code get_post} never does.
+   *
+   * @param refreshRequest {@code RefreshRequests::request} in production; never blocks or throws
+   */
+  public BlogMcpTools(
+      SearchPosts searchPosts,
+      GetPost getPost,
+      SiteChoices sites,
+      PrintStream errors,
+      Consumer<Throwable> escalation,
+      Runnable refreshRequest) {
+    // Not implemented yet (phase 6, AC-APP-79): the refresh request is not made.
+    this(searchPosts, getPost, Optional.empty(), sites, errors, escalation);
+  }
+
   private BlogMcpTools(
       SearchPosts searchPosts,
       GetPost getPost,

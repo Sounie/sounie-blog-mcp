@@ -15,6 +15,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import nz.sounie.blogmcp.catalog.application.SyncMode;
+import nz.sounie.blogmcp.catalog.application.SyncStop;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -23,7 +24,8 @@ import org.junit.jupiter.params.provider.EnumSource;
 /**
  * AC-APP-10, AC-APP-50: the startup run reconciles, syncs in the startup mode, then reconciles;
  * every later run syncs INCREMENTAL, then reconciles. Failures are logged and never stop later
- * steps or runs. AC-APP-71: an {@code Error} is escalated, then contained the same way.
+ * steps or runs. AC-APP-71: an {@code Error} is escalated, then contained the same way. AC-APP-77:
+ * a refresh run has one step, under its timebox, and leaves the other runs as they were.
  */
 class SyncAndReconcileTest {
 
@@ -219,6 +221,88 @@ class SyncAndReconcileTest {
           .as("a second run called the sync step again; sync calls: %s", syncCalls)
           .isTrue();
     }
+  }
+
+  /** A job whose refresh step records the stop it was given, and fails if told to. */
+  private SyncAndReconcile jobWithRefresh(
+      StopRequest stop,
+      Consumer<Throwable> escalation,
+      List<SyncStop> refreshStops,
+      Error failure) {
+    return new SyncAndReconcile(
+        mode -> steps.add("sync " + mode),
+        timebox -> {
+          steps.add("refresh");
+          refreshStops.add(timebox);
+          if (failure != null) {
+            throw failure;
+          }
+        },
+        () -> steps.add("reconcile"),
+        SyncMode.RECONCILE,
+        stop,
+        escalation,
+        errors);
+  }
+
+  @Test
+  @DisplayName(
+      "AC-APP-77: a refresh runs only the refresh step, with its timebox, and leaves the startup"
+          + " and scheduled runs as they were")
+  void a_refresh_runs_one_step_and_leaves_the_other_runs_as_they_were() {
+    List<SyncStop> refreshStops = new CopyOnWriteArrayList<>();
+    SyncStop timebox = () -> false;
+    SyncAndReconcile job = jobWithRefresh(new StopRequest(), error -> {}, refreshStops, null);
+
+    job.refresh(timebox);
+
+    assertThat(steps).as("after the refresh").containsExactly("refresh");
+    assertThat(refreshStops).singleElement().isSameAs(timebox);
+
+    job.run();
+    job.run();
+
+    assertThat(steps)
+        .as("the refresh, then the startup run, then a scheduled run")
+        .containsExactly(
+            "refresh", "reconcile", "sync RECONCILE", "reconcile", "sync INCREMENTAL", "reconcile");
+  }
+
+  @Test
+  @DisplayName(
+      "AC-APP-77: an Error in the refresh step is escalated, logged naming the refresh step, and"
+          + " the next run still runs")
+  void an_error_in_the_refresh_step_is_escalated_logged_and_contained() {
+    List<Throwable> escalated = new CopyOnWriteArrayList<>();
+    NoClassDefFoundError error = new NoClassDefFoundError("x/Y");
+    SyncAndReconcile job =
+        jobWithRefresh(new StopRequest(), escalated::add, new CopyOnWriteArrayList<>(), error);
+
+    assertThatCode(() -> job.refresh(() -> false)).doesNotThrowAnyException();
+    job.run();
+
+    assertThat(escalated).singleElement().isSameAs(error);
+    assertThat(stderr().lines())
+        .singleElement()
+        .asString()
+        .contains("refresh step failed")
+        .contains("NoClassDefFoundError");
+    assertThat(steps).containsExactly("refresh", "reconcile", "sync RECONCILE", "reconcile");
+  }
+
+  @Test
+  @DisplayName("AC-APP-77: once the app's stop is requested, a refresh does nothing")
+  void a_refresh_after_the_stop_request_does_nothing() {
+    StopRequest stop = new StopRequest();
+    stop.request();
+    List<SyncStop> refreshStops = new CopyOnWriteArrayList<>();
+    SyncAndReconcile job = jobWithRefresh(stop, error -> {}, refreshStops, null);
+
+    job.refresh(() -> false);
+
+    assertThat(steps).isEmpty();
+    assertThat(refreshStops).isEmpty();
+    assertThat(stderr()).isEmpty();
   }
 
   @Test

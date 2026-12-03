@@ -189,6 +189,14 @@ public final class Wiring {
     return job;
   }
 
+  /**
+   * The refresh requests over this job, the timer and the adapters' clock (app.md 3.12). Its {@code
+   * schedule} replaces {@link #schedule(JobTimer, SyncInterval)} in production.
+   */
+  public RefreshRequests refreshesOn(JobTimer timer) {
+    throw new UnsupportedOperationException("not implemented yet: phase 6, AC-APP-80");
+  }
+
   /** Asks the timer to run the job now and then with the interval as a fixed delay. */
   public void schedule(JobTimer timer, SyncInterval interval) {
     timer.runNowThenEvery(interval.value(), job);
