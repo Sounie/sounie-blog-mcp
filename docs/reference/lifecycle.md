@@ -161,8 +161,9 @@ one. Nothing is left half-written either way, because every save is an atomic fi
 | Reconcile | **a post** (one index decision) | Add, re-embed, refresh metadata, exclude or remove one entry, and save it. |
 
 Inside a page fetch, the stop is also consulted before every request attempt and every pause between attempts
-(catalog.md 3.7). So after a stop a page fetch ends within the attempt in flight (at most 10 s), and the site
-reports `FAILED` or `PARTIAL` if that attempt failed.
+(catalog.md 3.7). So after a stop a page fetch ends within the attempt or pause in flight (at most 10 s, or
+2 s for a pause). If the page couldn't be read in full, the site reports `FAILED` (first page) or `PARTIAL`, not
+`STOPPED`. That includes a page whose listing arrived but whose WordPress tag lookup the stop skipped.
 
 - A stopped sync behaves like a `PARTIAL` one. The checkpoint moves only where
   `ChangeOrder.afterPageHandled` allows it (oldest-first sources, after each fully handled page); it never
@@ -200,9 +201,11 @@ reports `FAILED` or `PARTIAL` if that attempt failed.
   reconcile. New and revised posts are indexed (images included) through the usual synchronous events.
 - **Timebox** (`RefreshTimebox`, a `SyncStop`): **5 seconds** from the refresh's start, or the app's stop
   request, whichever comes first. The refresh stops at the next unit boundary (5.1): the post in flight
-  finishes and is saved, and the site reports `STOPPED`. Unfinished work is left for the next refresh or the
-  scheduled run. It can overrun by one unit: a post with its images, or the attempt in flight of a page
-  fetch (at most 10 s), since no retry or pause starts after the budget is spent (catalog.md 3.7).
+  finishes and is saved, and the site reports `STOPPED`. If the budget runs out during a page fetch that then
+  can't be completed, the site reports `FAILED` or `PARTIAL` instead (5.1), which counts as a failed sync for
+  logging. Unfinished work is left for the next refresh or the scheduled run. It can overrun by one unit: a post
+  with its images, or the attempt or pause in flight of a page fetch (at most 10 s), since no retry or pause
+  starts after the budget is spent (catalog.md 3.7).
 - Scheduled runs are not timeboxed, and keep their fixed delay.
 - **Logging:** quiet. A refresh writes a site's stderr line only when that site published, revised or withdrew a
   post, or its sync failed; a refresh that found nothing new writes nothing.
