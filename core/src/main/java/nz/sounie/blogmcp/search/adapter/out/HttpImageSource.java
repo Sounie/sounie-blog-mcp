@@ -35,7 +35,9 @@ import nz.sounie.blogmcp.search.domain.image.ImageSource;
  *   <li>Any {@code https} host is allowed; there is no host allow-list.
  *   <li>Every address of the image host, and of each redirect target, must be permitted by the
  *       {@link BlogCategory} of the post's host, resolved once per fetch. Nothing is sent to a host
- *       that is not permitted.
+ *       that is not permitted. A post host that does not resolve makes the fetch {@code
+ *       Unavailable}; an image host (or redirect target) that does not resolve, once the post host
+ *       has, is {@code UNKNOWN_HOST} (3.9).
  *   <li>Redirects are followed here, never by the client: at most {@value #MAX_REDIRECTS}.
  *   <li>Bodies are capped at {@value #MAX_BYTES} bytes, types at JPEG, PNG and GIF.
  *   <li>Each response, headers and body together, must complete within the response timeout;
@@ -129,7 +131,7 @@ public final class HttpImageSource implements ImageSource {
     try {
       return hop(imageUrl, permitted.category(), MAX_REDIRECTS);
     } catch (IOException e) {
-      // Includes timeouts, refused connections and hosts that do not resolve.
+      // Includes timeouts, refused connections and a post host that does not resolve.
       return new ImageFetch.Unavailable(e.toString());
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
@@ -146,10 +148,25 @@ public final class HttpImageSource implements ImageSource {
     if (!HTTPS.equalsIgnoreCase(url.getScheme())) {
       return rejected(ImageRejection.NOT_HTTPS);
     }
-    if (!blog.permitsAll(addressesOf(url))) {
-      return rejected(ImageRejection.ADDRESS_NOT_PERMITTED);
+    Optional<ImageRejection> refused = addressRefusal(url, blog);
+    if (refused.isPresent()) {
+      return rejected(refused.get());
     }
     return respond(exchange(url), blog, redirectsLeft);
+  }
+
+  /**
+   * Why the host's addresses refuse the request, if they do: a host that does not resolve is {@code
+   * UNKNOWN_HOST}, because the post's host already resolved (search.md 3.9).
+   */
+  private Optional<ImageRejection> addressRefusal(URI url, BlogCategory blog) {
+    try {
+      List<InetAddress> addresses = addressesOf(url);
+      return Optional.of(ImageRejection.ADDRESS_NOT_PERMITTED)
+          .filter(reason -> !blog.permitsAll(addresses));
+    } catch (UnknownHostException e) {
+      return Optional.of(ImageRejection.UNKNOWN_HOST);
+    }
   }
 
   /**
