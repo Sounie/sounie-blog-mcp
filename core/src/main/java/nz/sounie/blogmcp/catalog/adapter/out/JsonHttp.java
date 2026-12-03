@@ -1,15 +1,21 @@
 package nz.sounie.blogmcp.catalog.adapter.out;
 
-import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import nz.sounie.blogmcp.catalog.application.SyncStop;
 import nz.sounie.blogmcp.catalog.domain.sync.SourceUnavailable;
@@ -19,20 +25,23 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * GETs JSON from a blog platform, turning every transport or HTTP failure into {@link
- * SourceUnavailable}.
+ * GETs JSON from a blog platform (catalog.md 3.7). Each request attempt is bounded in time (the
+ * whole response, body included) and size; a transient failure is retried under the retry policy,
+ * and no attempt or pause starts once the sync stop is requested. Every failure that is final
+ * becomes {@link SourceUnavailable}.
  */
 final class JsonHttp {
 
   static final String USER_AGENT = "blog-mcp/0.1 (+https://github.com/Sounie/sounie-blog-mcp)";
-  private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(30);
-  private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(10);
-  private static final int OK = 200;
+  private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(5);
 
   /** A parsed JSON response with its headers. */
   record Response(JsonNode body, HttpHeaders headers) {}
 
   private final HttpClient httpClient;
+  private final HttpLimits limits;
+  private final RetryPolicy retry;
+  private final Pause pause;
   private final ObjectMapper json = JsonMapper.builder().build();
 
   /** The production limits, retry policy and pause. */
@@ -43,9 +52,12 @@ final class JsonHttp {
   /** Tests pass short limits and a recording pause (catalog.md 3.7). */
   JsonHttp(HttpClient httpClient, HttpLimits limits, RetryPolicy retry, Pause pause) {
     this.httpClient = httpClient;
+    this.limits = limits;
+    this.retry = retry;
+    this.pause = pause;
   }
 
-  /** An HTTP client with sensible timeouts that follows normal redirects. */
+  /** An HTTP client with a 5 s connect timeout that follows normal redirects. */
   static HttpClient defaultClient() {
     return HttpClient.newBuilder()
         .connectTimeout(CONNECT_TIMEOUT)
@@ -58,35 +70,78 @@ final class JsonHttp {
    * @param path path below the base, starting with {@code /}
    * @param query query parameters in order; values are URL-encoded
    * @param stop the sync's stop, consulted before every attempt and every pause
+   * @throws SourceUnavailable once retrying is over or stopped, or when the JSON is unreadable
    */
   Response get(URI base, String path, Map<String, String> query, SyncStop stop) {
+    HttpRequest request = request(base, path, query);
+    AttemptOutcome.Succeeded response = retry.run(() -> attempt(request), pause, stop).body();
+    return new Response(parse(response.text(), request.uri()), response.headers());
+  }
+
+  private HttpRequest request(URI base, String path, Map<String, String> query) {
     URI uri = URI.create(withoutTrailingSlash(base.toString()) + path + "?" + encode(query));
-    HttpRequest request =
-        HttpRequest.newBuilder(uri)
-            .GET()
-            .timeout(REQUEST_TIMEOUT)
-            .header("Accept", "application/json")
-            .header("User-Agent", USER_AGENT)
-            .build();
-    HttpResponse<String> response = send(request);
-    if (response.statusCode() != OK) {
-      throw new SourceUnavailable("HTTP " + response.statusCode() + " from " + uri);
-    }
+    return HttpRequest.newBuilder(uri)
+        .GET()
+        .timeout(limits.attemptTimeout())
+        .header("Accept", "application/json")
+        .header("User-Agent", USER_AGENT)
+        .build();
+  }
+
+  /**
+   * One attempt: the whole response within the attempt timeout, its body within the size limit. On
+   * expiry the exchange is cancelled. A cut body cancels the exchange, and the client may then fail
+   * it instead of delivering the empty body, so a failure after a cut is answered from the cut
+   * response's status and headers.
+   */
+  private AttemptOutcome attempt(HttpRequest request) {
+    URI uri = request.uri();
+    AtomicReference<HttpResponse.ResponseInfo> cut = new AtomicReference<>();
+    CompletableFuture<HttpResponse<Optional<byte[]>>> pending =
+        httpClient.sendAsync(
+            request, info -> new CappedBody(limits.maxBodyBytes(), () -> cut.set(info)));
     try {
-      return new Response(json.readTree(response.body()), response.headers());
-    } catch (JacksonException e) {
-      throw new SourceUnavailable("Unreadable JSON from " + uri, e);
+      return ReceivedResponse.of(
+              pending.get(limits.attemptTimeout().toMillis(), TimeUnit.MILLISECONDS),
+              uri,
+              limits.maxBodyBytes())
+          .outcome();
+    } catch (TimeoutException e) {
+      pending.cancel(true);
+      return new AttemptOutcome.Transient(timedOut(uri));
+    } catch (ExecutionException e) {
+      return Optional.ofNullable(cut.get())
+          .map(info -> ReceivedResponse.cut(info, uri, limits.maxBodyBytes()).outcome())
+          .orElseGet(() -> new AttemptOutcome.Transient(failure(uri, e.getCause())));
+    } catch (InterruptedException e) {
+      // The job is never interrupted (ADR 0012); if it is, don't retry.
+      Thread.currentThread().interrupt();
+      pending.cancel(true);
+      return new AttemptOutcome.Permanent("Interrupted while reading " + uri);
     }
   }
 
-  private HttpResponse<String> send(HttpRequest request) {
+  /** A transport failure; the request's own timeout reads like the attempt timeout. */
+  private String failure(URI uri, Throwable cause) {
+    return switch (cause) {
+      case HttpTimeoutException timeout -> timedOut(uri);
+      default -> "Could not reach " + uri + ": " + cause;
+    };
+  }
+
+  private String timedOut(URI uri) {
+    return "No complete response from "
+        + uri
+        + " within "
+        + limits.attemptTimeout().toMillis()
+        + " ms (timed out)";
+  }
+
+  private JsonNode parse(String text, URI uri) {
     try {
-      return httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-    } catch (IOException e) {
-      throw new SourceUnavailable("Could not reach " + request.uri() + ": " + e.getMessage(), e);
-    } catch (InterruptedException e) {
-      Thread.currentThread().interrupt();
-      throw new SourceUnavailable("Interrupted while reading " + request.uri(), e);
+      return json.readTree(text);
+    } catch (JacksonException e) {
+      throw new SourceUnavailable("Unreadable JSON from " + uri, e);
     }
   }
 

@@ -16,6 +16,8 @@ import nz.sounie.blogmcp.catalog.domain.post.SourcePostId;
 import nz.sounie.blogmcp.catalog.domain.post.WithdrawalReason;
 import nz.sounie.blogmcp.catalog.domain.site.Site;
 import nz.sounie.blogmcp.catalog.domain.sync.PageCursor;
+import nz.sounie.blogmcp.catalog.domain.sync.PageLimit;
+import nz.sounie.blogmcp.catalog.domain.sync.PageLimitReached;
 import nz.sounie.blogmcp.catalog.domain.sync.SourceEntry;
 import nz.sounie.blogmcp.catalog.domain.sync.SourcePage;
 import nz.sounie.blogmcp.catalog.domain.sync.SourceUnavailable;
@@ -96,14 +98,23 @@ final class SyncRun {
     return report(SyncOutcome.COMPLETED, Optional.empty());
   }
 
-  /** Fetches and handles each page in turn, until none is left or a stop is requested. */
+  /**
+   * Fetches and handles each page in turn, until none is left, a stop is requested or the page
+   * limit is reached ({@link PageLimitReached}, a {@link SourceUnavailable}).
+   */
   private void fetchPages() {
     Optional<Instant> changedSince = mode.changedSince(checkpoint);
     Stream.generate(() -> unhandledPage)
         .takeWhile(Optional::isPresent)
         .map(Optional::get)
         .takeWhile(cursor -> !stop.stopRequested())
-        .forEach(cursor -> handlePage(source.fetch(site, changedSince, cursor, SyncStop.NEVER)));
+        .forEach(cursor -> handlePage(fetch(changedSince, cursor)));
+  }
+
+  /** One page, within the page limit; the source consults the run's stop while retrying. */
+  private SourcePage fetch(Optional<Instant> changedSince, PageCursor cursor) {
+    PageLimit.PER_SYNC.beforeFetch(pagesFetched);
+    return source.fetch(site, changedSince, cursor, stop);
   }
 
   /**

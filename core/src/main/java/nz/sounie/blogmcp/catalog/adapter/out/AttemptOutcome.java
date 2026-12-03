@@ -9,7 +9,7 @@ sealed interface AttemptOutcome {
 
   /** {@link Transient} calls {@code retry}; every other outcome is final and returns itself. */
   default AttemptOutcome orElseRetry(Supplier<AttemptOutcome> retry) {
-    throw new UnsupportedOperationException("not implemented yet");
+    return this;
   }
 
   /**
@@ -17,19 +17,55 @@ sealed interface AttemptOutcome {
    *
    * @throws SourceUnavailable for every outcome other than {@link Succeeded}
    */
-  default Succeeded body() {
-    throw new UnsupportedOperationException("not implemented yet");
-  }
+  Succeeded body();
+
+  /** Why the attempt ended as it did; a stopped retry reports the last failure's reason. */
+  String reason();
 
   /** A 200 response, read in full within the limits. */
-  record Succeeded(String text, HttpHeaders headers) implements AttemptOutcome {}
+  record Succeeded(String text, HttpHeaders headers) implements AttemptOutcome {
+
+    @Override
+    public Succeeded body() {
+      return this;
+    }
+
+    @Override
+    public String reason() {
+      return "succeeded";
+    }
+  }
 
   /** A transport failure (timeout included) or a 5xx: worth trying again. */
-  record Transient(String reason) implements AttemptOutcome {}
+  record Transient(String reason) implements AttemptOutcome {
+
+    @Override
+    public AttemptOutcome orElseRetry(Supplier<AttemptOutcome> retry) {
+      return retry.get();
+    }
+
+    /** Reached only once every attempt of the production policy has failed. */
+    @Override
+    public Succeeded body() {
+      throw new SourceUnavailable(reason + " (after " + RetryPolicy.SYNC.attempts() + " attempts)");
+    }
+  }
 
   /** Any other status, or a body over the size limit: never tried again. */
-  record Permanent(String reason) implements AttemptOutcome {}
+  record Permanent(String reason) implements AttemptOutcome {
+
+    @Override
+    public Succeeded body() {
+      throw new SourceUnavailable(reason);
+    }
+  }
 
   /** A transient failure that the sync stop kept from being tried again. */
-  record Stopped(String reason) implements AttemptOutcome {}
+  record Stopped(String reason) implements AttemptOutcome {
+
+    @Override
+    public Succeeded body() {
+      throw new SourceUnavailable(reason + " (not retried: stop requested)");
+    }
+  }
 }
