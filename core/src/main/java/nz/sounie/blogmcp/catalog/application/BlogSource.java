@@ -19,8 +19,12 @@ public interface BlogSource {
   ChangeOrder changeOrder();
 
   /**
+   * Every request is bounded in time and size, and a transient failure is retried inside the
+   * source; no attempt or pause starts once {@code stop} reports a stop (catalog.md 3.7).
+   *
    * @param changedSince only entries changed since this instant, or every entry when empty
-   * @throws SourceUnavailable on transport or HTTP failure
+   * @param stop the sync's stop, consulted before every request attempt and every pause
+   * @throws SourceUnavailable on transport or HTTP failure, once retrying is over or stopped
    */
-  SourcePage fetch(Site site, Optional<Instant> changedSince, PageCursor cursor);
+  SourcePage fetch(Site site, Optional<Instant> changedSince, PageCursor cursor, SyncStop stop);
 }

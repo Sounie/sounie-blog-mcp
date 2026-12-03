@@ -7,6 +7,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.matching;
 import static com.github.tomakehurst.wiremock.client.WireMock.moreThanOrExactly;
+import static com.github.tomakehurst.wiremock.client.WireMock.okJson;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathMatching;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
@@ -14,13 +15,16 @@ import static nz.sounie.blogmcp.catalog.domain.site.TestSites.SOUNIE_WP;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder;
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
+import com.github.tomakehurst.wiremock.stubbing.Scenario;
 import java.net.URI;
-import java.net.http.HttpClient;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.stream.Stream;
+import nz.sounie.blogmcp.catalog.application.SyncStop;
 import nz.sounie.blogmcp.catalog.domain.post.BodyCompleteness;
 import nz.sounie.blogmcp.catalog.domain.post.PostImage;
 import nz.sounie.blogmcp.catalog.domain.post.PostSnapshot;
@@ -51,16 +55,21 @@ class WordPressSourceTest {
   static final WireMockExtension wordPressApi =
       WireMockExtension.newInstance().options(wireMockConfig().dynamicPort()).build();
 
+  private final RecordingPause pause = new RecordingPause();
   private WordPressSource source;
 
   @BeforeEach
   void setUp() {
-    source =
-        new WordPressSource(
-            HttpClient.newHttpClient(),
-            new JsoupHtmlToText(),
-            site -> URI.create(wordPressApi.baseUrl()));
+    source = newSource();
     stubTags(Fixtures.read("wordpress/tags-recorded.json"));
+  }
+
+  /** Production limits and retry policy, with pauses recorded instead of slept. */
+  private WordPressSource newSource() {
+    return new WordPressSource(
+        new JsonHttp(JsonHttp.defaultClient(), HttpLimits.SYNC, RetryPolicy.SYNC, pause),
+        new JsoupHtmlToText(),
+        site -> URI.create(wordPressApi.baseUrl()));
   }
 
   private void stubTags(String body) {
@@ -86,7 +95,7 @@ class WordPressSourceTest {
   }
 
   private SourcePage fetchFirstPage() {
-    return source.fetch(SOUNIE_WP, Optional.empty(), PageCursor.first());
+    return source.fetch(SOUNIE_WP, Optional.empty(), PageCursor.first(), SyncStop.NEVER);
   }
 
   private static PostSnapshot snapshotOf(SourceEntry entry) {
@@ -234,7 +243,11 @@ class WordPressSourceTest {
   void sends_changed_since_with_an_explicit_utc_offset() {
     stubSinglePageOfPosts("[]");
 
-    source.fetch(SOUNIE_WP, Optional.of(Instant.parse("2026-09-20T00:20:47Z")), PageCursor.first());
+    source.fetch(
+        SOUNIE_WP,
+        Optional.of(Instant.parse("2026-09-20T00:20:47Z")),
+        PageCursor.first(),
+        SyncStop.NEVER);
 
     wordPressApi.verify(
         getRequestedFor(urlPathEqualTo(POSTS))
@@ -358,6 +371,9 @@ class WordPressSourceTest {
                     .withBody(body)));
 
     assertThatThrownBy(this::fetchFirstPage).isInstanceOf(SourceUnavailable.class);
+    // AC-CAT-46: a wrongly shaped listing is not retried.
+    wordPressApi.verify(1, getRequestedFor(urlPathEqualTo(POSTS)));
+    assertThat(pause.pauses()).isEmpty();
   }
 
   private void stubPostsPageWithTotalPagesHeader(int page, String body, String totalPages) {
@@ -394,5 +410,54 @@ class WordPressSourceTest {
     assertThatThrownBy(this::fetchFirstPage)
         .isInstanceOf(SourceUnavailable.class)
         .hasMessageContaining("503");
+  }
+
+  // --- resilient sync HTTP (phase 3, catalog.md 3.7): wiring through JsonHttp ------------------
+
+  /** Answers 503 to the first request on the path, then the given response. */
+  private void serviceUnavailableOnceThen(String path, ResponseDefinitionBuilder then) {
+    wordPressApi.stubFor(
+        get(urlPathEqualTo(path))
+            .inScenario(path)
+            .whenScenarioStateIs(Scenario.STARTED)
+            .willReturn(aResponse().withStatus(503).withBody("busy"))
+            .willSetStateTo("recovered"));
+    wordPressApi.stubFor(
+        get(urlPathEqualTo(path))
+            .inScenario(path)
+            .whenScenarioStateIs("recovered")
+            .willReturn(then));
+  }
+
+  @Test
+  @DisplayName("AC-CAT-44: the posts listing and the tag lookup are each retried after a 503")
+  void retries_the_posts_listing_and_the_tag_lookup() {
+    serviceUnavailableOnceThen(
+        POSTS,
+        aResponse()
+            .withHeader("Content-Type", "application/json; charset=UTF-8")
+            .withHeader("X-WP-TotalPages", "1")
+            .withBody(Fixtures.read("wordpress/posts-tags-and-categories.json")));
+    serviceUnavailableOnceThen(TAGS, okJson(Fixtures.read("wordpress/tags-java.json")));
+
+    SourceEntry entry = fetchFirstPage().entries().getFirst();
+
+    assertThat(snapshotOf(entry).tags()).extracting(Tag::value).containsExactly("java");
+    wordPressApi.verify(2, getRequestedFor(urlPathEqualTo(POSTS)));
+    wordPressApi.verify(2, getRequestedFor(urlPathEqualTo(TAGS)));
+    assertThat(pause.pauses()).containsExactly(Duration.ofSeconds(1), Duration.ofSeconds(1));
+  }
+
+  @Test
+  @DisplayName("AC-CAT-50: the source passes its stop to every request")
+  void a_requested_stop_reaches_the_request() {
+    stubSinglePageOfPosts(Fixtures.wordPressPosts(1, 1));
+
+    assertThatThrownBy(
+            () -> source.fetch(SOUNIE_WP, Optional.empty(), PageCursor.first(), () -> true))
+        .isInstanceOf(SourceUnavailable.class)
+        .hasMessageContaining("not retried: stop requested");
+
+    wordPressApi.verify(0, getRequestedFor(urlPathEqualTo(POSTS)));
   }
 }

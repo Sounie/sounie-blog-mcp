@@ -10,6 +10,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import nz.sounie.blogmcp.catalog.application.BlogSource;
+import nz.sounie.blogmcp.catalog.application.SyncStop;
 import nz.sounie.blogmcp.catalog.domain.site.Site;
 import nz.sounie.blogmcp.catalog.domain.site.SiteId;
 import nz.sounie.blogmcp.catalog.domain.sync.ChangeOrder;
@@ -25,8 +26,9 @@ import nz.sounie.blogmcp.catalog.domain.sync.SourceUnavailable;
  */
 public final class FakeBlogSource implements BlogSource {
 
-  /** One call to {@link #fetch}. */
-  public record FetchRequest(SiteId siteId, Optional<Instant> changedSince, PageCursor cursor) {}
+  /** One call to {@link #fetch}, with the stop it was given. */
+  public record FetchRequest(
+      SiteId siteId, Optional<Instant> changedSince, PageCursor cursor, SyncStop stop) {}
 
   /** One scripted response. */
   public sealed interface Step {}
@@ -80,8 +82,9 @@ public final class FakeBlogSource implements BlogSource {
   }
 
   @Override
-  public SourcePage fetch(Site site, Optional<Instant> changedSince, PageCursor cursor) {
-    requests.add(new FetchRequest(site.id(), changedSince, cursor));
+  public SourcePage fetch(
+      Site site, Optional<Instant> changedSince, PageCursor cursor, SyncStop stop) {
+    requests.add(new FetchRequest(site.id(), changedSince, cursor, stop));
     Gate current = gate;
     if (current != null) {
       gate = null;

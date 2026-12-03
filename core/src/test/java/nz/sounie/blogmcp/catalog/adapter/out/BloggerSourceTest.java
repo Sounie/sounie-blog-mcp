@@ -14,11 +14,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
+import com.github.tomakehurst.wiremock.stubbing.Scenario;
 import java.net.URI;
-import java.net.http.HttpClient;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import nz.sounie.blogmcp.catalog.application.SyncStop;
 import nz.sounie.blogmcp.catalog.domain.post.BodyCompleteness;
 import nz.sounie.blogmcp.catalog.domain.post.PostSnapshot;
 import nz.sounie.blogmcp.catalog.domain.post.Tag;
@@ -42,13 +44,15 @@ class BloggerSourceTest {
   static final WireMockExtension bloggerFeed =
       WireMockExtension.newInstance().options(wireMockConfig().dynamicPort()).build();
 
+  private final RecordingPause pause = new RecordingPause();
   private BloggerSource source;
 
+  /** Production limits and retry policy, with pauses recorded instead of slept. */
   @BeforeEach
   void setUp() {
     source =
         new BloggerSource(
-            HttpClient.newHttpClient(),
+            new JsonHttp(JsonHttp.defaultClient(), HttpLimits.SYNC, RetryPolicy.SYNC, pause),
             new JsoupHtmlToText(),
             site -> URI.create(bloggerFeed.baseUrl()));
   }
@@ -58,7 +62,7 @@ class BloggerSourceTest {
   }
 
   private SourcePage fetchFirstPage() {
-    return source.fetch(ELEGANT, Optional.empty(), PageCursor.first());
+    return source.fetch(ELEGANT, Optional.empty(), PageCursor.first(), SyncStop.NEVER);
   }
 
   private static PostSnapshot snapshotOf(SourceEntry entry) {
@@ -188,7 +192,11 @@ class BloggerSourceTest {
   void sends_changed_since_with_an_explicit_utc_offset_ordered_by_update() {
     stubFeed(Fixtures.read("blogger/feed-empty.json"));
 
-    source.fetch(ELEGANT, Optional.of(Instant.parse("2026-09-20T00:20:47Z")), PageCursor.first());
+    source.fetch(
+        ELEGANT,
+        Optional.of(Instant.parse("2026-09-20T00:20:47Z")),
+        PageCursor.first(),
+        SyncStop.NEVER);
 
     bloggerFeed.verify(
         getRequestedFor(urlPathEqualTo(FEED))
@@ -248,6 +256,9 @@ class BloggerSourceTest {
                     .withBody(body)));
 
     assertThatThrownBy(this::fetchFirstPage).isInstanceOf(SourceUnavailable.class);
+    // AC-CAT-46: a wrongly shaped feed is not retried.
+    bloggerFeed.verify(1, getRequestedFor(urlPathEqualTo(FEED)));
+    assertThat(pause.pauses()).isEmpty();
   }
 
   private void stubFeedPage(String startIndex, String body) {
@@ -278,5 +289,42 @@ class BloggerSourceTest {
     assertThatThrownBy(this::fetchFirstPage)
         .isInstanceOf(SourceUnavailable.class)
         .hasMessageContaining("503");
+  }
+
+  // --- resilient sync HTTP (phase 3, catalog.md 3.7): wiring through JsonHttp ------------------
+
+  @Test
+  @DisplayName("AC-CAT-44: the feed request is retried after a 503")
+  void retries_the_feed_after_a_server_error() {
+    bloggerFeed.stubFor(
+        get(urlPathEqualTo(FEED))
+            .inScenario("feed")
+            .whenScenarioStateIs(Scenario.STARTED)
+            .willReturn(aResponse().withStatus(503).withBody("busy"))
+            .willSetStateTo("recovered"));
+    bloggerFeed.stubFor(
+        get(urlPathEqualTo(FEED))
+            .inScenario("feed")
+            .whenScenarioStateIs("recovered")
+            .willReturn(okJson(Fixtures.bloggerFeed(2, 1, 1, 2))));
+
+    SourcePage page = fetchFirstPage();
+
+    assertThat(page.entries()).hasSize(2);
+    bloggerFeed.verify(2, getRequestedFor(urlPathEqualTo(FEED)));
+    assertThat(pause.pauses()).containsExactly(Duration.ofSeconds(1));
+  }
+
+  @Test
+  @DisplayName("AC-CAT-50: the source passes its stop to the request")
+  void a_requested_stop_reaches_the_request() {
+    stubFeed(Fixtures.bloggerFeed(2, 1, 1, 2));
+
+    assertThatThrownBy(
+            () -> source.fetch(ELEGANT, Optional.empty(), PageCursor.first(), () -> true))
+        .isInstanceOf(SourceUnavailable.class)
+        .hasMessageContaining("not retried: stop requested");
+
+    bloggerFeed.verify(0, getRequestedFor(urlPathEqualTo(FEED)));
   }
 }

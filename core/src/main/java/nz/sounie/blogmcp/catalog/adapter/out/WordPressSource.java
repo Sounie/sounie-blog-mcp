@@ -16,6 +16,7 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import nz.sounie.blogmcp.catalog.application.BlogSource;
+import nz.sounie.blogmcp.catalog.application.SyncStop;
 import nz.sounie.blogmcp.catalog.domain.site.Site;
 import nz.sounie.blogmcp.catalog.domain.sync.ChangeOrder;
 import nz.sounie.blogmcp.catalog.domain.sync.PageCursor;
@@ -50,7 +51,12 @@ public final class WordPressSource implements BlogSource {
    */
   public WordPressSource(
       HttpClient httpClient, HtmlToText htmlToText, Function<Site, URI> apiBase) {
-    this.http = new JsonHttp(httpClient);
+    this(new JsonHttp(httpClient), htmlToText, apiBase);
+  }
+
+  /** Tests supply a {@link JsonHttp} with short limits and a recording pause. */
+  WordPressSource(JsonHttp http, HtmlToText htmlToText, Function<Site, URI> apiBase) {
+    this.http = http;
     this.htmlToText = htmlToText;
     this.apiBase = apiBase;
   }
@@ -61,7 +67,8 @@ public final class WordPressSource implements BlogSource {
   }
 
   @Override
-  public SourcePage fetch(Site site, Optional<Instant> changedSince, PageCursor cursor) {
+  public SourcePage fetch(
+      Site site, Optional<Instant> changedSince, PageCursor cursor, SyncStop stop) {
     URI base = apiBase.apply(site);
     Map<String, String> query = new LinkedHashMap<>();
     query.put("per_page", String.valueOf(PER_PAGE));
@@ -72,10 +79,10 @@ public final class WordPressSource implements BlogSource {
     changedSince.ifPresent(
         since -> query.put("modified_after", DateTimeFormatter.ISO_INSTANT.format(since)));
 
-    JsonHttp.Response response = http.get(base, POSTS, query);
+    JsonHttp.Response response = http.get(base, POSTS, query, stop);
     List<JsonNode> posts = postsIn(response.body());
     WordPressPostMapper mapper =
-        new WordPressPostMapper(site, tagNames(base, tagIdsOf(posts)), htmlToText);
+        new WordPressPostMapper(site, tagNames(base, tagIdsOf(posts), stop), htmlToText);
     PagingRule paging = PagingRule.from(response.headers().firstValue(TOTAL_PAGES), PER_PAGE);
     return new SourcePage(
         posts.stream().map(mapper::map).toList(), nextCursor(cursor, posts, paging));
@@ -106,12 +113,12 @@ public final class WordPressSource implements BlogSource {
   }
 
   /** Looks up the names of the given tag IDs, at most {@value #PER_PAGE} IDs per request. */
-  private Map<Long, String> tagNames(URI base, Set<Long> ids) {
+  private Map<Long, String> tagNames(URI base, Set<Long> ids, SyncStop stop) {
     List<Long> all = List.copyOf(ids);
     Map<Long, String> names = new HashMap<>();
     IntStream.iterate(0, from -> from < all.size(), from -> from + PER_PAGE)
         .mapToObj(from -> all.subList(from, Math.min(from + PER_PAGE, all.size())))
-        .flatMap(batch -> tagsNamed(base, batch))
+        .flatMap(batch -> tagsNamed(base, batch, stop))
         .forEach(
             tag ->
                 names.put(
@@ -121,11 +128,11 @@ public final class WordPressSource implements BlogSource {
   }
 
   /** One request for a batch of tag IDs; only well-formed tags are returned. */
-  private Stream<JsonNode> tagsNamed(URI base, List<Long> batch) {
+  private Stream<JsonNode> tagsNamed(URI base, List<Long> batch, SyncStop stop) {
     Map<String, String> query = new LinkedHashMap<>();
     query.put("include", batch.stream().map(String::valueOf).collect(Collectors.joining(",")));
     query.put("per_page", String.valueOf(PER_PAGE));
-    return http.get(base, TAGS, query).body().values().stream()
+    return http.get(base, TAGS, query, stop).body().values().stream()
         .filter(tag -> tag.path("id").canConvertToLong() && tag.path("name").isString());
   }
 }

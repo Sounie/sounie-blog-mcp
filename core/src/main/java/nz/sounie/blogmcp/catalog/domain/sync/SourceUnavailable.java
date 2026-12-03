@@ -1,7 +1,10 @@
 package nz.sounie.blogmcp.catalog.domain.sync;
 
-/** A blog source could not be read (transport failure or HTTP error). */
-public final class SourceUnavailable extends RuntimeException {
+/**
+ * A blog source could not be read (transport failure or HTTP error), or (phase 3) a sync reached
+ * the page limit ({@link PageLimitReached}).
+ */
+public class SourceUnavailable extends RuntimeException {
 
   private static final long serialVersionUID = 1L;
 
