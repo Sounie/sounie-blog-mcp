@@ -18,6 +18,7 @@ import java.net.URI;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import nz.sounie.blogmcp.catalog.application.PostPresence;
 import nz.sounie.blogmcp.catalog.application.SyncStop;
 import nz.sounie.blogmcp.catalog.domain.sync.SourceUnavailable;
 import org.junit.jupiter.api.DisplayName;
@@ -187,7 +188,9 @@ class JsonHttpTest {
 
     @ParameterizedTest(name = "HTTP {0}")
     @ValueSource(ints = {400, 401, 403, 404, 408, 410, 429})
-    @DisplayName("AC-CAT-46: a permanent status is not retried, 408 and 429 included")
+    @DisplayName(
+        "AC-CAT-46 / AC-CAT-58: a permanent or gone status on a listing request is not retried,"
+            + " 408 and 429 included")
     void a_permanent_status_is_not_retried(int status) {
       serveInTurn(aResponse().withStatus(status), okJson(LISTING));
 
@@ -288,6 +291,99 @@ class JsonHttpTest {
 
       assertThat(requests()).isEqualTo(1);
       assertThat(pause.pauses()).isEqualTo(List.of());
+    }
+  }
+
+  /** Withdrawal confirmations (catalog.md 3.9): the answer, never an exception. */
+  @Nested
+  class Presence {
+
+    private PostPresence presence(SyncStop stop) {
+      return http(new HttpLimits(ATTEMPT_TIMEOUT, SIZE_LIMIT))
+          .presence(URI.create(api.baseUrl()), PATH, Map.of(), stop);
+    }
+
+    private PostPresence presence() {
+      return presence(SyncStop.NEVER);
+    }
+
+    @Test
+    @DisplayName("AC-CAT-58: a 200 is PRESENT after one request")
+    void a_success_is_present() {
+      serve(okJson("{\"id\":123}"));
+
+      assertThat(presence()).isEqualTo(PostPresence.PRESENT);
+
+      assertThat(requests()).isEqualTo(1);
+      assertThat(pause.pauses()).isEmpty();
+    }
+
+    @ParameterizedTest(name = "HTTP {0}")
+    @ValueSource(ints = {401, 403, 404, 410})
+    @DisplayName("AC-CAT-58: 401, 403, 404 and 410 are GONE after one request, with no pause")
+    void a_gone_status_is_gone_without_a_retry(int status) {
+      serveInTurn(aResponse().withStatus(status), okJson("{\"id\":123}"));
+
+      assertThat(presence()).isEqualTo(PostPresence.GONE);
+
+      assertThat(requests()).isEqualTo(1);
+      assertThat(pause.pauses()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("AC-CAT-58: 503, 503, then 404 is GONE after 3 requests and pauses 1 s, 2 s")
+    void a_gone_answer_after_transient_failures_is_gone() {
+      serveInTurn(
+          aResponse().withStatus(503), aResponse().withStatus(503), aResponse().withStatus(404));
+
+      assertThat(presence()).isEqualTo(PostPresence.GONE);
+
+      assertThat(requests()).isEqualTo(3);
+      assertThat(pause.pauses()).containsExactly(ofSeconds(1), ofSeconds(2));
+    }
+
+    @Test
+    @DisplayName("AC-CAT-58: 503 every time is UNREACHABLE after 3 requests, without throwing")
+    void exhausted_retries_are_unreachable() {
+      serve(aResponse().withStatus(503).withBody("busy"));
+
+      assertThat(presence()).isEqualTo(PostPresence.UNREACHABLE);
+
+      assertThat(requests()).isEqualTo(3);
+      assertThat(pause.pauses()).containsExactly(ofSeconds(1), ofSeconds(2));
+    }
+
+    @ParameterizedTest(name = "HTTP {0}")
+    @ValueSource(ints = {400, 429})
+    @DisplayName("AC-CAT-58: any other permanent status is UNCONFIRMED after one request")
+    void another_permanent_status_is_unconfirmed(int status) {
+      serveInTurn(aResponse().withStatus(status), okJson("{\"id\":123}"));
+
+      assertThat(presence()).isEqualTo(PostPresence.UNCONFIRMED);
+
+      assertThat(requests()).isEqualTo(1);
+      assertThat(pause.pauses()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("AC-CAT-58: a 200 body over the size limit is UNCONFIRMED")
+    void a_body_over_the_size_limit_is_unconfirmed() {
+      serve(okJson(jsonOfLength(SIZE_LIMIT + 1)));
+
+      assertThat(presence()).isEqualTo(PostPresence.UNCONFIRMED);
+
+      assertThat(requests()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("AC-CAT-58: a stop already requested is UNREACHABLE with no request")
+    void a_stop_already_requested_is_unreachable_without_a_request() {
+      serve(okJson("{\"id\":123}"));
+
+      assertThat(presence(() -> true)).isEqualTo(PostPresence.UNREACHABLE);
+
+      assertThat(requests()).isZero();
+      assertThat(pause.pauses()).isEmpty();
     }
   }
 }

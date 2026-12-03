@@ -1,8 +1,10 @@
 package nz.sounie.blogmcp.catalog.adapter.out;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.Optional;
+import nz.sounie.blogmcp.catalog.domain.sync.SourceUnavailable;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -94,5 +96,46 @@ class PagingRuleTest {
 
     assertThat(rule.hasMore(1, FEED_PAGE)).isTrue();
     assertThat(rule.hasMore(1, FEED_PAGE - 1)).isFalse();
+  }
+
+  // --- EmptyPageStalls (Blogger full listing, catalog.md 3.8) ---------------------------------
+
+  private static final PagingRule TOTAL_209 = new PagingRule.KnownTotal(209);
+
+  @Test
+  @DisplayName("AC-CAT-51: a short page that isn't empty continues while the total says more")
+  void a_non_empty_short_page_gives_the_wrapped_rule_answer_when_it_says_more() {
+    assertThat(new PagingRule.EmptyPageStalls(TOTAL_209).hasMore(100, 100)).isTrue();
+  }
+
+  @Test
+  @DisplayName("AC-CAT-51: a non-empty page that reaches the total ends the listing")
+  void a_non_empty_page_gives_the_wrapped_rule_answer_when_it_says_done() {
+    assertThat(new PagingRule.EmptyPageStalls(TOTAL_209).hasMore(209, 59)).isFalse();
+  }
+
+  @Test
+  @DisplayName("AC-CAT-52: an empty page before the reported total stalls the listing")
+  void an_empty_page_before_the_total_makes_the_source_unavailable() {
+    PagingRule rule = new PagingRule.EmptyPageStalls(TOTAL_209);
+
+    assertThatThrownBy(() -> rule.hasMore(150, 0))
+        .isInstanceOf(SourceUnavailable.class)
+        .hasMessageContainingAll("no entries", "start-index 151", "reported total");
+  }
+
+  @Test
+  @DisplayName("AC-CAT-52: an empty page of an empty listing ends it without error")
+  void an_empty_page_when_the_total_is_zero_ends_the_listing() {
+    assertThat(new PagingRule.EmptyPageStalls(new PagingRule.KnownTotal(0)).hasMore(0, 0))
+        .isFalse();
+  }
+
+  @Test
+  @DisplayName("AC-CAT-52: without a usable total, an empty page ends the listing without error")
+  void an_empty_page_without_a_usable_total_ends_the_listing() {
+    PagingRule rule = new PagingRule.EmptyPageStalls(new PagingRule.UntilShortPage(FEED_PAGE));
+
+    assertThat(rule.hasMore(150, 0)).isFalse();
   }
 }

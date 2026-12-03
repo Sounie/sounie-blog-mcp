@@ -16,7 +16,9 @@ import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import nz.sounie.blogmcp.catalog.application.BlogSource;
+import nz.sounie.blogmcp.catalog.application.PostPresence;
 import nz.sounie.blogmcp.catalog.application.SyncStop;
+import nz.sounie.blogmcp.catalog.domain.post.SourcePostId;
 import nz.sounie.blogmcp.catalog.domain.site.Site;
 import nz.sounie.blogmcp.catalog.domain.sync.ChangeOrder;
 import nz.sounie.blogmcp.catalog.domain.sync.PageCursor;
@@ -86,6 +88,15 @@ public final class WordPressSource implements BlogSource {
     PagingRule paging = PagingRule.from(response.headers().firstValue(TOTAL_PAGES), PER_PAGE);
     return new SourcePage(
         posts.stream().map(mapper::map).toList(), nextCursor(cursor, posts, paging));
+  }
+
+  /**
+   * One {@code GET /wp-json/wp/v2/posts/<sourcePostId>?_fields=id} (REST "retrieve a post"), with
+   * no tag lookup (catalog.md 3.9).
+   */
+  @Override
+  public PostPresence presenceOf(Site site, SourcePostId id, SyncStop stop) {
+    throw new UnsupportedOperationException("not implemented yet");
   }
 
   /** A posts listing is a JSON array; anything else is not a listing (catalog.md 3.4). */

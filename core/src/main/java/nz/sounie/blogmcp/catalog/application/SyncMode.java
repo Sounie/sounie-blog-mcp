@@ -32,4 +32,11 @@ public enum SyncMode {
   void afterCompleteRun(Runnable reconcile) {
     // An incremental sync never withdraws unlisted posts.
   }
+
+  /**
+   * Runs the withdrawal step after a {@code PARTIAL} run, in reconcile mode only (catalog.md 3.9).
+   */
+  void afterPartialRun(Runnable withdrawConfirmed) {
+    // Not implemented yet (phase 4 red step).
+  }
 }

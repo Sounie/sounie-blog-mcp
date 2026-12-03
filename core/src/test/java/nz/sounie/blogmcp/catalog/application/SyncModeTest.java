@@ -45,4 +45,16 @@ class SyncModeTest {
     SyncMode.RECONCILE.afterCompleteRun(reconciles::incrementAndGet);
     assertThat(reconciles).hasValue(1);
   }
+
+  @Test
+  @DisplayName("AC-CAT-56: only a reconcile runs the withdrawal step after a PARTIAL run")
+  void only_a_reconcile_runs_the_withdrawal_step_after_a_partial_run() {
+    AtomicInteger withdrawalSteps = new AtomicInteger();
+
+    SyncMode.INCREMENTAL.afterPartialRun(withdrawalSteps::incrementAndGet);
+    assertThat(withdrawalSteps).as("incremental").hasValue(0);
+
+    SyncMode.RECONCILE.afterPartialRun(withdrawalSteps::incrementAndGet);
+    assertThat(withdrawalSteps).as("reconcile").hasValue(1);
+  }
 }

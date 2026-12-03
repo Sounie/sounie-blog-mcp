@@ -17,6 +17,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
+import nz.sounie.blogmcp.catalog.application.PostPresence;
 import nz.sounie.blogmcp.catalog.application.SyncStop;
 import nz.sounie.blogmcp.catalog.domain.sync.SourceUnavailable;
 import tools.jackson.core.JacksonException;
@@ -76,6 +77,15 @@ final class JsonHttp {
     HttpRequest request = request(base, path, query);
     AttemptOutcome.Succeeded response = retry.run(() -> attempt(request), pause, stop).body();
     return new Response(parse(response.text(), request.uri()), response.headers());
+  }
+
+  /**
+   * A withdrawal confirmation (catalog.md 3.9): the same request, limits, retry policy and stop as
+   * {@link #get}, read as a {@link PostPresence}. The body is not parsed, and nothing is thrown for
+   * an HTTP or transport failure.
+   */
+  PostPresence presence(URI base, String path, Map<String, String> query, SyncStop stop) {
+    throw new UnsupportedOperationException("not implemented yet");
   }
 
   private HttpRequest request(URI base, String path, Map<String, String> query) {

@@ -2,6 +2,7 @@ package nz.sounie.blogmcp.catalog.application;
 
 import java.time.Instant;
 import java.util.Optional;
+import nz.sounie.blogmcp.catalog.domain.post.SourcePostId;
 import nz.sounie.blogmcp.catalog.domain.site.Site;
 import nz.sounie.blogmcp.catalog.domain.sync.ChangeOrder;
 import nz.sounie.blogmcp.catalog.domain.sync.PageCursor;
@@ -27,4 +28,16 @@ public interface BlogSource {
    * @throws SourceUnavailable on transport or HTTP failure, once retrying is over or stopped
    */
   SourcePage fetch(Site site, Optional<Instant> changedSince, PageCursor cursor, SyncStop stop);
+
+  /**
+   * A withdrawal confirmation (catalog.md 3.9, ADR 0016): one {@code GET} of the post's own
+   * resource, under the same limits, retry policy and stop as {@link #fetch}. Never throws for an
+   * HTTP or transport failure; the body is not parsed.
+   *
+   * @param stop the sync's stop, consulted before every request attempt and every pause
+   * @return {@code GONE} for 401, 403, 404 or 410; {@code PRESENT} for 200; {@code UNCONFIRMED} for
+   *     any other permanent answer; {@code UNREACHABLE} once retries are exhausted or a stop
+   *     prevented an attempt
+   */
+  PostPresence presenceOf(Site site, SourcePostId id, SyncStop stop);
 }

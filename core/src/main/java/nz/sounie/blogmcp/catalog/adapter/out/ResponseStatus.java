@@ -12,6 +12,13 @@ enum ResponseStatus {
           .orElseGet(() -> new AttemptOutcome.Permanent(response.tooLarge()));
     }
   },
+  /** 401, 403, 404 and 410: the post is gone for a confirmation; permanent for a listing. */
+  GONE {
+    @Override
+    AttemptOutcome outcome(ReceivedResponse response) {
+      throw new UnsupportedOperationException("not implemented yet");
+    }
+  },
   /** 5xx: worth retrying. */
   TRANSIENT {
     @Override

@@ -9,8 +9,12 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 import nz.sounie.blogmcp.catalog.application.BlogSource;
+import nz.sounie.blogmcp.catalog.application.PostPresence;
 import nz.sounie.blogmcp.catalog.application.SyncStop;
+import nz.sounie.blogmcp.catalog.domain.post.PostId;
+import nz.sounie.blogmcp.catalog.domain.post.SourcePostId;
 import nz.sounie.blogmcp.catalog.domain.site.Site;
 import nz.sounie.blogmcp.catalog.domain.site.SiteId;
 import nz.sounie.blogmcp.catalog.domain.sync.ChangeOrder;
@@ -22,13 +26,17 @@ import nz.sounie.blogmcp.catalog.domain.sync.SourceUnavailable;
 /**
  * Scriptable fake {@link BlogSource}. Each site is given a list of steps; the cursor is the 1-based
  * step number. A step is either a page of entries or a failure. A site with no script serves one
- * empty page.
+ * empty page. A withdrawal confirmation answers {@code PRESENT} unless scripted per post, and every
+ * one is recorded.
  */
 public final class FakeBlogSource implements BlogSource {
 
   /** One call to {@link #fetch}, with the stop it was given. */
   public record FetchRequest(
       SiteId siteId, Optional<Instant> changedSince, PageCursor cursor, SyncStop stop) {}
+
+  /** One call to {@link #presenceOf}, with the stop it was given. */
+  public record PresenceRequest(PostId postId, SyncStop stop) {}
 
   /** One scripted response. */
   public sealed interface Step {}
@@ -50,6 +58,8 @@ public final class FakeBlogSource implements BlogSource {
   private final ChangeOrder changeOrder;
   private final Map<SiteId, List<Step>> scripts = new ConcurrentHashMap<>();
   private final List<FetchRequest> requests = new CopyOnWriteArrayList<>();
+  private final Map<PostId, PostPresence> presences = new ConcurrentHashMap<>();
+  private final List<PresenceRequest> presenceRequests = new CopyOnWriteArrayList<>();
   private volatile Gate gate;
 
   public FakeBlogSource(ChangeOrder changeOrder) {
@@ -74,6 +84,30 @@ public final class FakeBlogSource implements BlogSource {
 
   public List<FetchRequest> requestsFor(SiteId siteId) {
     return requests.stream().filter(r -> r.siteId().equals(siteId)).toList();
+  }
+
+  /**
+   * Scripts the answer to a withdrawal confirmation of these posts; unscripted ones are PRESENT.
+   */
+  public void willAnswer(PostPresence presence, PostId... postIds) {
+    Stream.of(postIds).forEach(id -> presences.put(id, presence));
+  }
+
+  /** Every withdrawal confirmation requested, in order. */
+  public List<PresenceRequest> presenceRequests() {
+    return List.copyOf(presenceRequests);
+  }
+
+  /** The posts whose presence was requested, in order. */
+  public List<PostId> confirmedPostIds() {
+    return presenceRequests.stream().map(PresenceRequest::postId).toList();
+  }
+
+  @Override
+  public PostPresence presenceOf(Site site, SourcePostId id, SyncStop stop) {
+    PostId postId = new PostId(site.id(), id);
+    presenceRequests.add(new PresenceRequest(postId, stop));
+    return presences.getOrDefault(postId, PostPresence.PRESENT);
   }
 
   @Override
