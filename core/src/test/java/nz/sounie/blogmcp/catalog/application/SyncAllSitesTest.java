@@ -22,6 +22,7 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Stream;
 import nz.sounie.blogmcp.catalog.adapter.out.FakeBlogSource;
 import nz.sounie.blogmcp.catalog.adapter.out.FixedSiteDirectory;
 import nz.sounie.blogmcp.catalog.adapter.out.InMemoryPostRepository;
@@ -32,6 +33,7 @@ import nz.sounie.blogmcp.catalog.domain.post.SourcePostId;
 import nz.sounie.blogmcp.catalog.domain.site.InvalidSitesConfiguration;
 import nz.sounie.blogmcp.catalog.domain.site.Platform;
 import nz.sounie.blogmcp.catalog.domain.site.Site;
+import nz.sounie.blogmcp.catalog.domain.site.SiteDefinition;
 import nz.sounie.blogmcp.catalog.domain.site.SiteId;
 import nz.sounie.blogmcp.catalog.domain.site.SitesConfigurationMissing;
 import nz.sounie.blogmcp.catalog.domain.site.SitesConfigurationViolation;
@@ -190,6 +192,110 @@ class SyncAllSitesTest {
     assertThat(checkpoints.find(OLD_BLOG_ID)).isEmpty();
     assertThat(posts.findIdsBySite(ELEGANT_ID)).hasSize(1);
     assertThat(reports).extracting(SyncReport::siteId).containsExactly(SOUNIE_WP_ID, ELEGANT_ID);
+  }
+
+  /** AC-CAT-42: a third site, with no checkpoint. */
+  private static final SiteId THIRD_ID = new SiteId("third");
+
+  private static final Site THIRD =
+      new Site(THIRD_ID, Platform.WORDPRESS, URI.create("https://third.example"));
+
+  /**
+   * Site A (sounie-wp) last reconciled 2 days ago, site B (elegant) 2 hours ago, site C (third)
+   * with no checkpoint. Each lists post 1 and has a stored post 2 that is no longer listed, which a
+   * reconcile would withdraw.
+   */
+  private SyncAllSites givenThreeSitesOneDueAndOneUnseen() {
+    givenReconciledAt(SOUNIE_WP_ID, NOW.minus(Duration.ofDays(2)));
+    givenReconciledAt(ELEGANT_ID, NOW.minus(Duration.ofHours(2)));
+    Stream.of(SOUNIE_WP, ELEGANT, THIRD)
+        .forEach(site -> posts.save(aSnapshot().on(site).sourcePostId("2").buildStoredPost()));
+    wordPress.willServe(SOUNIE_WP_ID, page(available(SOUNIE_WP, "1")));
+    blogger.willServe(ELEGANT_ID, page(available(ELEGANT, "1")));
+    wordPress.willServe(THIRD_ID, page(available(THIRD, "1")));
+    return syncAllSitesWith(
+        FixedSiteDirectory.of(
+            SOUNIE_WP_DEFINITION,
+            ELEGANT_DEFINITION,
+            new SiteDefinition("third", "WORDPRESS", "https://third.example")));
+  }
+
+  @Test
+  @DisplayName(
+      "AC-CAT-42: a refresh sync is incremental for every site, even when a reconcile is due")
+  void a_refresh_sync_is_incremental_for_every_site() {
+    SyncAllSites syncAllSites = givenThreeSitesOneDueAndOneUnseen();
+
+    List<SyncReport> reports = syncAllSites.refresh(SyncStop.NEVER);
+
+    assertThat(reports)
+        .extracting(SyncReport::siteId, SyncReport::mode)
+        .containsExactly(
+            tuple(SOUNIE_WP_ID, SyncMode.INCREMENTAL),
+            tuple(ELEGANT_ID, SyncMode.INCREMENTAL),
+            tuple(THIRD_ID, SyncMode.INCREMENTAL));
+    Instant fromCheckpoint = T1.minus(Duration.ofHours(1));
+    assertThat(wordPress.requestsFor(SOUNIE_WP_ID).getFirst().changedSince())
+        .as("A from its checkpoint less the overlap margin")
+        .contains(fromCheckpoint);
+    assertThat(blogger.requestsFor(ELEGANT_ID).getFirst().changedSince())
+        .as("B from its checkpoint less the overlap margin")
+        .contains(fromCheckpoint);
+    assertThat(wordPress.requestsFor(THIRD_ID).getFirst().changedSince())
+        .as("C, with no checkpoint, from the start")
+        .isEmpty();
+  }
+
+  @Test
+  @DisplayName("AC-CAT-42: a refresh sync withdraws no unlisted post and marks no site reconciled")
+  void a_refresh_sync_withdraws_nothing_unlisted_and_reconciles_nothing() {
+    SyncAllSites syncAllSites = givenThreeSitesOneDueAndOneUnseen();
+
+    syncAllSites.refresh(SyncStop.NEVER);
+
+    assertThat(events.eventsOfType(CatalogPostWithdrawn.class)).as("withdrawals").isEmpty();
+    assertThat(Stream.of(SOUNIE_WP_ID, ELEGANT_ID, THIRD_ID))
+        .allSatisfy(
+            siteId ->
+                assertThat(posts.findById(new PostId(siteId, new SourcePostId("2"))))
+                    .as("unlisted post 2 of %s", siteId.value())
+                    .isPresent());
+    assertThat(checkpoints.find(SOUNIE_WP_ID).orElseThrow().lastReconciledAt())
+        .contains(NOW.minus(Duration.ofDays(2)));
+    assertThat(checkpoints.find(ELEGANT_ID).orElseThrow().lastReconciledAt())
+        .contains(NOW.minus(Duration.ofHours(2)));
+    assertThat(checkpoints.find(THIRD_ID).flatMap(SyncCheckpoint::lastReconciledAt)).isEmpty();
+  }
+
+  @Test
+  @DisplayName("AC-CAT-42: on the same state, run(INCREMENTAL) still reconciles A and C")
+  void a_scheduled_sync_on_the_same_state_still_reconciles_the_due_sites() {
+    SyncAllSites syncAllSites = givenThreeSitesOneDueAndOneUnseen();
+
+    List<SyncReport> reports = syncAllSites.run(SyncMode.INCREMENTAL, SyncStop.NEVER);
+
+    assertThat(reports)
+        .extracting(SyncReport::siteId, SyncReport::mode)
+        .containsExactly(
+            tuple(SOUNIE_WP_ID, SyncMode.RECONCILE),
+            tuple(ELEGANT_ID, SyncMode.INCREMENTAL),
+            tuple(THIRD_ID, SyncMode.RECONCILE));
+  }
+
+  @Test
+  @DisplayName("AC-CAT-42: a refresh sync withdraws a removed site's posts, as run does")
+  void a_refresh_sync_withdraws_the_posts_of_a_removed_site() {
+    posts.save(aSnapshot().on(OLD_BLOG).sourcePostId("1").buildStoredPost());
+    givenReconciledAt(SOUNIE_WP_ID, NOW);
+    givenReconciledAt(ELEGANT_ID, NOW);
+
+    syncAllSites().refresh(SyncStop.NEVER);
+
+    assertThat(posts.findIdsBySite(OLD_BLOG_ID)).isEmpty();
+    assertThat(events.eventsOfType(CatalogPostWithdrawn.class))
+        .containsExactly(
+            new CatalogPostWithdrawn(
+                "old-blog:1", "old-blog", "https://old.example/1/", "SITE_REMOVED"));
   }
 
   @Test

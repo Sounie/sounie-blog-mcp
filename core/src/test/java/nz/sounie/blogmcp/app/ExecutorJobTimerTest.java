@@ -1,6 +1,7 @@
 package nz.sounie.blogmcp.app;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 
 import java.time.Duration;
 import java.util.List;
@@ -10,12 +11,14 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 /**
  * AC-APP-10: the production timer runs at once, then with a fixed delay, never overlapping.
- * AC-APP-66: it waits for the running run without interrupting it.
+ * AC-APP-66: it waits for the running run without interrupting it. AC-APP-78: a one-off task waits
+ * for the run in progress, never overlaps it, and is ignored once the timer stops.
  */
 class ExecutorJobTimerTest {
 
@@ -135,6 +138,95 @@ class ExecutorJobTimerTest {
       assertThat(System.nanoTime() - before)
           .as("returned at once")
           .isLessThan(Duration.ofSeconds(1).toNanos());
+    }
+  }
+
+  @Test
+  @DisplayName(
+      "AC-APP-78: a one-off task waits for the run in progress, then runs after it on the same"
+          + " thread")
+  void a_one_off_task_waits_for_the_run_in_progress() throws InterruptedException {
+    CountDownLatch runStarted = new CountDownLatch(1);
+    CountDownLatch releaseRun = new CountDownLatch(1);
+    CountDownLatch taskRan = new CountDownLatch(1);
+    AtomicBoolean runReturned = new AtomicBoolean();
+    AtomicBoolean runHadReturnedWhenTaskStarted = new AtomicBoolean();
+    AtomicReference<Thread> runThread = new AtomicReference<>();
+    AtomicReference<Thread> taskThread = new AtomicReference<>();
+
+    try (ExecutorJobTimer timer = new ExecutorJobTimer()) {
+      timer.runNowThenEvery(
+          Duration.ofHours(1),
+          () -> {
+            runThread.set(Thread.currentThread());
+            runStarted.countDown();
+            awaitQuietly(releaseRun);
+            runReturned.set(true);
+          });
+      assertThat(runStarted.await(5, TimeUnit.SECONDS)).as("the run started").isTrue();
+      long before = System.nanoTime();
+
+      timer.runOnce(
+          () -> {
+            runHadReturnedWhenTaskStarted.set(runReturned.get());
+            taskThread.set(Thread.currentThread());
+            taskRan.countDown();
+          });
+
+      assertThat(System.nanoTime() - before)
+          .as("runOnce returned at once")
+          .isLessThan(Duration.ofSeconds(1).toNanos());
+      assertThat(taskRan.await(200, TimeUnit.MILLISECONDS))
+          .as("the task started while the run was in progress")
+          .isFalse();
+
+      releaseRun.countDown();
+
+      assertThat(taskRan.await(5, TimeUnit.SECONDS)).as("the task ran").isTrue();
+      assertThat(runHadReturnedWhenTaskStarted).as("the run had returned").isTrue();
+      assertThat(taskThread.get()).as("the task's thread").isSameAs(runThread.get());
+    } finally {
+      releaseRun.countDown();
+    }
+  }
+
+  @Test
+  @DisplayName("AC-APP-78: once the timer has stopped, a one-off task is ignored without throwing")
+  void a_one_off_task_after_the_timer_stopped_is_ignored() throws InterruptedException {
+    CountDownLatch firstRunDone = new CountDownLatch(1);
+    CountDownLatch taskRan = new CountDownLatch(1);
+
+    try (ExecutorJobTimer timer = new ExecutorJobTimer()) {
+      timer.runNowThenEvery(Duration.ofHours(1), firstRunDone::countDown);
+      assertThat(firstRunDone.await(5, TimeUnit.SECONDS)).as("the first run").isTrue();
+      assertThat(timer.awaitStopped(Duration.ofSeconds(1))).isEqualTo(JobStop.STOPPED);
+
+      assertThatCode(() -> timer.runOnce(taskRan::countDown)).doesNotThrowAnyException();
+
+      assertThat(taskRan.await(500, TimeUnit.MILLISECONDS)).as("the task ran").isFalse();
+    }
+  }
+
+  @Test
+  @DisplayName("AC-APP-78: a one-off task leaves the fixed-delay schedule running")
+  void a_one_off_task_leaves_the_schedule_running() throws InterruptedException {
+    CountDownLatch taskRan = new CountDownLatch(1);
+    CountDownLatch twoRunsAfterTheTask = new CountDownLatch(2);
+
+    try (ExecutorJobTimer timer = new ExecutorJobTimer()) {
+      timer.runNowThenEvery(
+          Duration.ofMillis(50),
+          () -> {
+            if (taskRan.getCount() == 0) {
+              twoRunsAfterTheTask.countDown();
+            }
+          });
+      timer.runOnce(taskRan::countDown);
+      assertThat(taskRan.await(5, TimeUnit.SECONDS)).as("the task ran").isTrue();
+
+      assertThat(twoRunsAfterTheTask.await(5, TimeUnit.SECONDS))
+          .as("the job ran twice more after the task")
+          .isTrue();
     }
   }
 

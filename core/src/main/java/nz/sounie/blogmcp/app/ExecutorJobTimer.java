@@ -20,6 +20,11 @@ public final class ExecutorJobTimer implements JobTimer, AutoCloseable {
     executor.scheduleWithFixedDelay(job, 0, delay.toNanos(), TimeUnit.NANOSECONDS);
   }
 
+  @Override
+  public void runOnce(Runnable task) {
+    throw new UnsupportedOperationException("not implemented yet: phase 6, AC-APP-78");
+  }
+
   /**
    * Cancels the periodic run, lets the running one return, and waits up to the bound for it. A run
    * that outlives the bound ends with the process, because its thread is a daemon.

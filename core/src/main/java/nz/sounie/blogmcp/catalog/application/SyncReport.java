@@ -33,6 +33,15 @@ public record SyncReport(
     Objects.requireNonNull(checkpointAfter, "checkpointAfter");
   }
 
+  /**
+   * Whether this report is worth a log line after a refresh (catalog glossary "Changed or failed"):
+   * it published, revised or withdrew at least one post, or its outcome is {@code FAILED} or {@code
+   * PARTIAL}.
+   */
+  public boolean changedOrFailed() {
+    throw new UnsupportedOperationException("not implemented yet: phase 6, AC-CAT-42");
+  }
+
   /** A sync that did not run because another sync of the same site was in progress. */
   static SyncReport skipped(SiteId siteId, SyncMode mode) {
     return withoutWork(siteId, mode, SyncOutcome.SKIPPED, Optional.empty());

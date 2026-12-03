@@ -74,6 +74,18 @@ class LayeringTest {
           .resideInAPackage("nz.sounie.blogmcp.app..")
           .allowEmptyShould(true);
 
+  // app.md 3.12: the MCP tools receive the refresh request as a plain Runnable, so app.mcp never
+  // depends on the rest of the composition root.
+  @ArchTest
+  static final ArchRule the_mcp_adapter_does_not_depend_on_the_rest_of_the_composition_root =
+      noClasses()
+          .that()
+          .resideInAPackage("nz.sounie.blogmcp.app.mcp..")
+          .should()
+          .dependOnClassesThat()
+          .resideInAPackage("nz.sounie.blogmcp.app")
+          .allowEmptyShould(true);
+
   // Within each context, the domain sub-packages (e.g. catalog: site <- post <- sync) are acyclic.
   @ArchTest
   static final ArchRule domain_sub_packages_are_free_of_cycles =

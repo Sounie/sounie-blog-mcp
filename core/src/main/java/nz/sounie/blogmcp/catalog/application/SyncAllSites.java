@@ -60,6 +60,17 @@ public final class SyncAllSites {
     return configuration.sites().stream().map(site -> syncIndependently(site, mode, stop)).toList();
   }
 
+  /**
+   * The refresh sync (phase 6, catalog glossary "Refresh sync"): as {@link #run(SyncMode,
+   * SyncStop)}, except that every site syncs {@code INCREMENTAL}, never upgraded to {@code
+   * RECONCILE}.
+   *
+   * @return one report per configured site, in configuration order
+   */
+  public List<SyncReport> refresh(SyncStop stop) {
+    throw new UnsupportedOperationException("not implemented yet: phase 6, AC-CAT-42");
+  }
+
   private void withdrawRemovedSites(Set<SiteId> configured, SyncStop stop) {
     posts.findSiteIds().stream()
         .filter(siteId -> !configured.contains(siteId))
