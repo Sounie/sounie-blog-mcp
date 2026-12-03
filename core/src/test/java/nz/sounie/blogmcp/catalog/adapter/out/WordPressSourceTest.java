@@ -24,6 +24,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.stream.Stream;
+import nz.sounie.blogmcp.catalog.application.PostPresence;
 import nz.sounie.blogmcp.catalog.application.SyncStop;
 import nz.sounie.blogmcp.catalog.domain.post.BodyCompleteness;
 import nz.sounie.blogmcp.catalog.domain.post.PostImage;
@@ -41,6 +42,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -459,5 +461,25 @@ class WordPressSourceTest {
         .hasMessageContaining("not retried: stop requested");
 
     wordPressApi.verify(0, getRequestedFor(urlPathEqualTo(POSTS)));
+  }
+
+  // --- withdrawal confirmation (phase 4, catalog.md 3.9) -------------------------------------
+
+  @ParameterizedTest(name = "HTTP {0} -> {1}")
+  @CsvSource({"404, GONE", "401, GONE", "200, PRESENT"})
+  @DisplayName("AC-CAT-59: WordPress confirms a post with one GET of its REST post, no tag lookup")
+  void confirms_a_post_at_its_own_rest_resource(int status, PostPresence expected) {
+    String post = POSTS + "/123";
+    wordPressApi.stubFor(
+        get(urlPathEqualTo(post))
+            .willReturn(aResponse().withStatus(status).withBody("{\"id\":123}")));
+
+    PostPresence presence = source.presenceOf(SOUNIE_WP, new SourcePostId("123"), SyncStop.NEVER);
+
+    assertThat(presence).isEqualTo(expected);
+    wordPressApi.verify(
+        1, getRequestedFor(urlPathEqualTo(post)).withQueryParam("_fields", equalTo("id")));
+    wordPressApi.verify(0, getRequestedFor(urlPathEqualTo(TAGS)));
+    assertThat(wordPressApi.getAllServeEvents()).as("no other request").hasSize(1);
   }
 }

@@ -20,6 +20,11 @@ public record SyncWarning(Kind kind, Optional<SourcePostId> sourcePostId, String
     /** A malformed entry had no readable source post ID, so nothing was withdrawn. */
     UNIDENTIFIED_MALFORMED_ENTRY_WITHDRAWALS_SUPPRESSED,
     /** A note from the blog source, e.g. an unresolvable tag reference that was dropped. */
-    SOURCE_NOTE
+    SOURCE_NOTE,
+    /**
+     * The confirmation pass kept unlisted posts it couldn't confirm present or gone (the cap, an
+     * {@code UNCONFIRMED} or {@code UNREACHABLE} answer, or a stop); the detail gives the counts.
+     */
+    UNLISTED_POSTS_NOT_CONFIRMED
   }
 }

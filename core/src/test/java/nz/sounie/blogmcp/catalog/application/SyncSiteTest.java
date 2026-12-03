@@ -25,6 +25,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 import nz.sounie.blogmcp.catalog.adapter.out.FakeBlogSource;
 import nz.sounie.blogmcp.catalog.adapter.out.FixedSiteDirectory;
 import nz.sounie.blogmcp.catalog.adapter.out.InMemoryPostRepository;
@@ -705,14 +706,18 @@ class SyncSiteTest {
     }
 
     @Test
-    @DisplayName("AC-CAT-21: a complete reconcile withdraws posts that are no longer listed")
+    @DisplayName(
+        "AC-CAT-21: a complete reconcile withdraws posts that are no longer listed and confirmed"
+            + " gone")
     void complete_reconcile_withdraws_posts_no_longer_listed() {
       givenStoredPostsOneTwoThree();
       wordPress.willServe(
           SOUNIE_WP_ID, page(available(wpPost("1", T1)), available(wpPost("3", T1))));
+      wordPress.willAnswer(PostPresence.GONE, wpId("2"));
 
       SyncReport report = syncSite.run(SOUNIE_WP_ID, SyncMode.RECONCILE);
 
+      assertThat(wordPress.confirmedPostIds()).containsExactly(wpId("2"));
       assertThat(posts.findIdsBySite(SOUNIE_WP_ID)).containsExactlyInAnyOrder(wpId("1"), wpId("3"));
       assertThat(events.events())
           .containsExactly(
@@ -739,14 +744,16 @@ class SyncSiteTest {
     }
 
     @Test
-    @DisplayName("AC-CAT-22: a PARTIAL reconcile withdraws nothing")
-    void partial_reconcile_withdraws_nothing() {
+    @DisplayName(
+        "AC-CAT-22 / AC-CAT-56: a PARTIAL reconcile withdraws nothing the source confirms present")
+    void partial_reconcile_keeps_unlisted_posts_the_source_confirms_present() {
       givenStoredPostsOneTwoThree();
       wordPress.willServe(
           SOUNIE_WP_ID, page(available(wpPost("1", T1))), failure("HTTP 503 Service Unavailable"));
 
       SyncReport report = syncSite.run(SOUNIE_WP_ID, SyncMode.RECONCILE);
 
+      assertThat(wordPress.confirmedPostIds()).containsExactly(wpId("2"), wpId("3"));
       assertThat(report.outcome()).isEqualTo(SyncOutcome.PARTIAL);
       assertThat(posts.findIdsBySite(SOUNIE_WP_ID)).hasSize(3);
       assertThat(events.eventsOfType(CatalogPostWithdrawn.class)).isEmpty();
@@ -758,10 +765,12 @@ class SyncSiteTest {
     void failed_reconcile_withdraws_nothing() {
       givenStoredPostsOneTwoThree();
       wordPress.willServe(SOUNIE_WP_ID, failure("HTTP 503 Service Unavailable"));
+      wordPress.willAnswer(PostPresence.GONE, wpId("1"), wpId("2"), wpId("3"));
 
       SyncReport report = syncSite.run(SOUNIE_WP_ID, SyncMode.RECONCILE);
 
       assertThat(report.outcome()).isEqualTo(SyncOutcome.FAILED);
+      assertThat(wordPress.presenceRequests()).as("AC-CAT-56: no confirmation").isEmpty();
       assertThat(posts.findIdsBySite(SOUNIE_WP_ID)).hasSize(3);
       assertThat(events.events()).isEmpty();
       assertThat(lastReconciledAtOf(SOUNIE_WP_ID)).contains(previousReconcile);
@@ -772,10 +781,12 @@ class SyncSiteTest {
     void empty_reconcile_withdraws_nothing_and_warns() {
       givenStoredPostsOneTwoThree();
       wordPress.willServe(SOUNIE_WP_ID, page());
+      wordPress.willAnswer(PostPresence.GONE, wpId("1"), wpId("2"), wpId("3"));
 
       SyncReport report = syncSite.run(SOUNIE_WP_ID, SyncMode.RECONCILE);
 
       assertThat(report.outcome()).isEqualTo(SyncOutcome.COMPLETED);
+      assertThat(wordPress.presenceRequests()).as("AC-CAT-56: no confirmation").isEmpty();
       assertThat(posts.findIdsBySite(SOUNIE_WP_ID)).hasSize(3);
       assertThat(events.events()).isEmpty();
       assertThat(lastReconciledAtOf(SOUNIE_WP_ID)).contains(previousReconcile);
@@ -804,9 +815,11 @@ class SyncSiteTest {
     void malformed_entry_without_readable_id_suppresses_all_withdrawals() {
       givenStoredPostsOneTwoThree();
       wordPress.willServe(SOUNIE_WP_ID, page(available(wpPost("1", T1)), malformedWithoutId(T1)));
+      wordPress.willAnswer(PostPresence.GONE, wpId("2"), wpId("3"));
 
       SyncReport report = syncSite.run(SOUNIE_WP_ID, SyncMode.RECONCILE);
 
+      assertThat(wordPress.presenceRequests()).as("AC-CAT-56: no confirmation").isEmpty();
       assertThat(posts.findIdsBySite(SOUNIE_WP_ID)).hasSize(3);
       assertThat(events.eventsOfType(CatalogPostWithdrawn.class)).isEmpty();
       assertThat(report.warnings())
@@ -823,6 +836,7 @@ class SyncSiteTest {
       givenStored(wpPost("1", T1));
       givenStored(wpPost("2", T1));
       wordPress.willServe(SOUNIE_WP_ID, page(available(wpPost("1", T1))));
+      wordPress.willAnswer(PostPresence.GONE, wpId("2"));
       syncSite.run(SOUNIE_WP_ID, SyncMode.RECONCILE);
       assertThat(posts.findById(wpId("2"))).as("withdrawn by the reconcile").isEmpty();
       events.clear();
@@ -1048,6 +1062,9 @@ class SyncSiteTest {
       assertThat(report.outcome()).isEqualTo(SyncOutcome.PARTIAL);
       assertThat(report.error())
           .hasValueSatisfying(error -> assertThat(error).contains("page limit of 50 pages"));
+      assertThat(wordPress.confirmedPostIds())
+          .as("phase 4: the unlisted post is confirmed, and the fake answers PRESENT")
+          .containsExactly(wpId("1"));
       assertThat(posts.findById(wpId("1"))).as("sounie-wp:1 not withdrawn").isPresent();
       assertThat(events.eventsOfType(CatalogPostWithdrawn.class)).isEmpty();
       assertThat(lastReconciledAtOf(SOUNIE_WP_ID)).contains(previousReconcile);
@@ -1065,6 +1082,222 @@ class SyncSiteTest {
       assertThat(report.outcome()).isEqualTo(SyncOutcome.COMPLETED);
       assertThat(report.pagesFetched()).isEqualTo(50);
       assertThat(wordPress.requests()).hasSize(50);
+    }
+  }
+
+  // --- confirmed withdrawals (server robustness phase 4, catalog.md 3.9, ADR 0016) -----------
+
+  @Nested
+  class ConfirmedWithdrawals {
+
+    private final Instant previousReconcile = NOW.minus(Duration.ofDays(2));
+    private final AtomicBoolean stop = new AtomicBoolean();
+
+    private void givenStoredWp(String... sourcePostIds) {
+      Stream.of(sourcePostIds).forEach(id -> givenStored(wpPost(id, T1)));
+    }
+
+    private static PostId elegantId(String sourcePostId) {
+      return new PostId(ELEGANT_ID, new SourcePostId(sourcePostId));
+    }
+
+    private static List<SyncWarning> notConfirmedWarnings(SyncReport report) {
+      return report.warnings().stream()
+          .filter(warning -> warning.kind() == SyncWarning.Kind.UNLISTED_POSTS_NOT_CONFIRMED)
+          .toList();
+    }
+
+    /** One UNLISTED_POSTS_NOT_CONFIRMED warning whose detail gives the count. */
+    private static void assertNotConfirmed(SyncReport report, int count) {
+      assertThat(notConfirmedWarnings(report))
+          .singleElement()
+          .satisfies(
+              warning -> assertThat(warning.detail()).containsPattern("\\b" + count + "\\b"));
+    }
+
+    @Test
+    @DisplayName(
+        "AC-CAT-55: a complete reconcile withdraws an unlisted post only when the source confirms"
+            + " it gone")
+    void complete_reconcile_withdraws_only_unlisted_posts_confirmed_gone() {
+      givenStoredWp("1", "2", "3", "4", "5");
+      givenCheckpoint(SOUNIE_WP_ID, T1, previousReconcile);
+      wordPress.willServe(
+          SOUNIE_WP_ID, page(available(wpPost("1", T1)), available(wpPost("3", T1))));
+      wordPress.willAnswer(PostPresence.GONE, wpId("2"));
+      wordPress.willAnswer(PostPresence.PRESENT, wpId("4"));
+      wordPress.willAnswer(PostPresence.UNCONFIRMED, wpId("5"));
+
+      SyncReport report = syncSite.run(SOUNIE_WP_ID, SyncMode.RECONCILE);
+
+      assertThat(wordPress.confirmedPostIds())
+          .as("only the unlisted posts, in order")
+          .containsExactly(wpId("2"), wpId("4"), wpId("5"));
+      assertThat(posts.findIdsBySite(SOUNIE_WP_ID))
+          .containsExactlyInAnyOrder(wpId("1"), wpId("3"), wpId("4"), wpId("5"));
+      assertThat(events.events())
+          .containsExactly(
+              new CatalogPostWithdrawn(
+                  "sounie-wp:2", "sounie-wp", "https://blog2.sounie.nz/2/", "NO_LONGER_LISTED"));
+      assertThat(report.outcome()).isEqualTo(SyncOutcome.COMPLETED);
+      assertThat(report.withdrawn()).isEqualTo(1);
+      assertNotConfirmed(report, 1);
+      assertThat(lastReconciledAtOf(SOUNIE_WP_ID)).contains(NOW);
+    }
+
+    @Test
+    @DisplayName(
+        "AC-CAT-55: unlisted posts all confirmed present (an offset shift) are kept, with no"
+            + " warning")
+    void unlisted_posts_confirmed_present_are_kept_without_a_warning() {
+      givenStoredWp("1", "2", "3");
+      givenCheckpoint(SOUNIE_WP_ID, T1, previousReconcile);
+      wordPress.willServe(SOUNIE_WP_ID, page(available(wpPost("1", T1))));
+
+      SyncReport report = syncSite.run(SOUNIE_WP_ID, SyncMode.RECONCILE);
+
+      assertThat(wordPress.confirmedPostIds()).containsExactly(wpId("2"), wpId("3"));
+      assertThat(posts.findIdsBySite(SOUNIE_WP_ID)).hasSize(3);
+      assertThat(events.events()).isEmpty();
+      assertThat(report.withdrawn()).isZero();
+      assertThat(notConfirmedWarnings(report)).isEmpty();
+      assertThat(lastReconciledAtOf(SOUNIE_WP_ID)).contains(NOW);
+    }
+
+    @Test
+    @DisplayName(
+        "AC-CAT-56: a PARTIAL reconcile withdraws unlisted posts confirmed gone, and only those")
+    void partial_reconcile_withdraws_only_unlisted_posts_confirmed_gone() {
+      Instant checkpoint = T1;
+      givenCheckpoint(ELEGANT_ID, checkpoint, previousReconcile);
+      Stream.of("1", "2", "3").forEach(id -> givenStored(elegantPost(id, T1)));
+      blogger.willServe(
+          ELEGANT_ID,
+          page(available(elegantPost("1", T1))),
+          failure(
+              "Blogger feed returned no entries at start-index 2 before its reported total was"
+                  + " reached"));
+      blogger.willAnswer(PostPresence.GONE, elegantId("2"));
+      blogger.willAnswer(PostPresence.PRESENT, elegantId("3"));
+
+      SyncReport report = syncSite.run(ELEGANT_ID, SyncMode.RECONCILE);
+
+      assertThat(report.outcome()).isEqualTo(SyncOutcome.PARTIAL);
+      assertThat(report.error())
+          .hasValueSatisfying(error -> assertThat(error).contains("no entries at start-index 2"));
+      assertThat(blogger.confirmedPostIds()).containsExactly(elegantId("2"), elegantId("3"));
+      assertThat(posts.findIdsBySite(ELEGANT_ID))
+          .containsExactlyInAnyOrder(elegantId("1"), elegantId("3"));
+      assertThat(events.eventsOfType(CatalogPostWithdrawn.class))
+          .singleElement()
+          .satisfies(
+              withdrawn -> {
+                assertThat(withdrawn.postId()).isEqualTo("elegant:2");
+                assertThat(withdrawn.reason()).isEqualTo("NO_LONGER_LISTED");
+              });
+      assertThat(report.withdrawn()).isEqualTo(1);
+      assertThat(checkpointOf(ELEGANT_ID)).contains(checkpoint);
+      assertThat(lastReconciledAtOf(ELEGANT_ID)).contains(previousReconcile);
+    }
+
+    @Test
+    @DisplayName("AC-CAT-56: a STOPPED reconcile requests no confirmation and withdraws nothing")
+    void stopped_reconcile_requests_no_confirmation() {
+      givenStoredWp("2");
+      givenCheckpoint(SOUNIE_WP_ID, T1, previousReconcile);
+      wordPress.willServe(
+          SOUNIE_WP_ID, page(available(wpPost("1", T1))), page(available(wpPost("3", T1))));
+      wordPress.willAnswer(PostPresence.GONE, wpId("2"));
+      events.onPublish(event -> stop.set(true));
+
+      SyncReport report = syncSite.run(SOUNIE_WP_ID, SyncMode.RECONCILE, stop::get);
+
+      assertThat(report.outcome()).isEqualTo(SyncOutcome.STOPPED);
+      assertThat(wordPress.presenceRequests()).isEmpty();
+      assertThat(posts.findById(wpId("2"))).isPresent();
+      assertThat(events.eventsOfType(CatalogPostWithdrawn.class)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("AC-CAT-56: an incremental sync requests no confirmation")
+    void incremental_sync_requests_no_confirmation() {
+      givenStoredWp("1", "2");
+      givenCheckpoint(SOUNIE_WP_ID, T1, NOW);
+      wordPress.willServe(SOUNIE_WP_ID, page(available(wpPost("1", T1))));
+      wordPress.willAnswer(PostPresence.GONE, wpId("2"));
+
+      syncSite.run(SOUNIE_WP_ID, SyncMode.INCREMENTAL);
+
+      assertThat(wordPress.presenceRequests()).isEmpty();
+      assertThat(posts.findById(wpId("2"))).isPresent();
+    }
+
+    @Test
+    @DisplayName(
+        "AC-CAT-56: a first incremental sync with no checkpoint (a full listing) requests no"
+            + " confirmation")
+    void first_sync_without_a_checkpoint_requests_no_confirmation() {
+      givenStoredWp("1", "2");
+      wordPress.willServe(SOUNIE_WP_ID, page(available(wpPost("1", T1))));
+      wordPress.willAnswer(PostPresence.GONE, wpId("2"));
+
+      syncSite.run(SOUNIE_WP_ID, SyncMode.INCREMENTAL);
+
+      assertThat(wordPress.requests().getFirst().changedSince()).as("a full listing").isEmpty();
+      assertThat(wordPress.presenceRequests()).isEmpty();
+      assertThat(posts.findById(wpId("2"))).isPresent();
+    }
+
+    @Test
+    @DisplayName(
+        "AC-CAT-57: a PARTIAL reconcile with 30 unlisted posts confirms the 25 lowest post IDs,"
+            + " in order, and counts 5 as not confirmed")
+    void confirms_at_most_twenty_five_posts_per_sync() {
+      List<String> unlisted = IntStream.rangeClosed(101, 130).mapToObj(String::valueOf).toList();
+      givenStoredWp("100");
+      unlisted.reversed().forEach(this::givenStoredWp);
+      givenCheckpoint(SOUNIE_WP_ID, T1, previousReconcile);
+      wordPress.willServe(
+          SOUNIE_WP_ID,
+          page(available(wpPost("100", T1))),
+          failure("HTTP 503 Service Unavailable"));
+
+      SyncReport report = syncSite.run(SOUNIE_WP_ID, SyncMode.RECONCILE);
+
+      assertThat(report.outcome()).isEqualTo(SyncOutcome.PARTIAL);
+      assertThat(wordPress.confirmedPostIds())
+          .containsExactlyElementsOf(
+              unlisted.subList(0, 25).stream().map(SyncSiteTest::wpId).toList());
+      assertThat(posts.findIdsBySite(SOUNIE_WP_ID)).hasSize(31);
+      assertThat(report.withdrawn()).isZero();
+      assertNotConfirmed(report, 5);
+    }
+
+    @Test
+    @DisplayName(
+        "AC-CAT-57: a stop during the pass keeps the rest; the outcome stays COMPLETED and the"
+            + " site is marked reconciled")
+    void a_stop_during_the_pass_keeps_the_listing_outcome() {
+      givenStoredWp("1", "2", "3", "4");
+      givenCheckpoint(SOUNIE_WP_ID, T1, previousReconcile);
+      wordPress.willServe(SOUNIE_WP_ID, page(available(wpPost("1", T1))));
+      wordPress.willAnswer(PostPresence.GONE, wpId("2"), wpId("3"), wpId("4"));
+      events.onPublish(
+          event -> {
+            if (event instanceof CatalogPostWithdrawn) {
+              stop.set(true);
+            }
+          });
+
+      SyncReport report = syncSite.run(SOUNIE_WP_ID, SyncMode.RECONCILE, stop::get);
+
+      assertThat(wordPress.confirmedPostIds()).containsExactly(wpId("2"));
+      assertThat(posts.findIdsBySite(SOUNIE_WP_ID))
+          .containsExactlyInAnyOrder(wpId("1"), wpId("3"), wpId("4"));
+      assertThat(report.withdrawn()).isEqualTo(1);
+      assertThat(report.outcome()).isEqualTo(SyncOutcome.COMPLETED);
+      assertNotConfirmed(report, 2);
+      assertThat(lastReconciledAtOf(SOUNIE_WP_ID)).contains(NOW);
     }
   }
 }

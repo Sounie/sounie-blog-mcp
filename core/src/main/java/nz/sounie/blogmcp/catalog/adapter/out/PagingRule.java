@@ -48,6 +48,19 @@ sealed interface PagingRule {
   }
 
   /**
+   * An empty page before the wrapped rule's end stalls the listing (catalog.md 3.8): for a
+   * non-empty page it gives the wrapped rule's answer; an empty page the wrapped rule calls done
+   * ends the listing; an empty page for which it says more throws {@code SourceUnavailable}.
+   * Blogger full listings.
+   */
+  record EmptyPageStalls(PagingRule rule) implements PagingRule {
+    @Override
+    public boolean hasMore(int reached, int received) {
+      throw new UnsupportedOperationException("not implemented yet");
+    }
+  }
+
+  /**
    * A short page always ends the listing, whatever the wrapped rule says. Blogger: paging stops on
    * a page of fewer than {@code pageSize} entries even when a total is reported.
    */

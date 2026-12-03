@@ -253,6 +253,8 @@ class SyncAllSitesTest {
 
     syncAllSites.refresh(SyncStop.NEVER);
 
+    assertThat(wordPress.presenceRequests()).as("AC-CAT-56: no confirmation").isEmpty();
+    assertThat(blogger.presenceRequests()).as("AC-CAT-56: no confirmation").isEmpty();
     assertThat(events.eventsOfType(CatalogPostWithdrawn.class)).as("withdrawals").isEmpty();
     assertThat(Stream.of(SOUNIE_WP_ID, ELEGANT_ID, THIRD_ID))
         .allSatisfy(

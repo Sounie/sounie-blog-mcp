@@ -20,9 +20,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.stream.Stream;
+import nz.sounie.blogmcp.catalog.application.PostPresence;
 import nz.sounie.blogmcp.catalog.application.SyncStop;
 import nz.sounie.blogmcp.catalog.domain.post.BodyCompleteness;
 import nz.sounie.blogmcp.catalog.domain.post.PostSnapshot;
+import nz.sounie.blogmcp.catalog.domain.post.SourcePostId;
 import nz.sounie.blogmcp.catalog.domain.post.Tag;
 import nz.sounie.blogmcp.catalog.domain.sync.ChangeOrder;
 import nz.sounie.blogmcp.catalog.domain.sync.PageCursor;
@@ -34,7 +37,9 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 
 class BloggerSourceTest {
 
@@ -150,13 +155,6 @@ class BloggerSourceTest {
 
     assertThat(entries).isEmpty();
     bloggerFeed.verify(1, getRequestedFor(urlPathEqualTo(FEED)));
-  }
-
-  @Test
-  void stops_when_a_page_has_fewer_than_150_entries() {
-    stubFeed(Fixtures.read("blogger/feed-recorded.json"));
-
-    assertThat(fetchFirstPage().hasMore()).isFalse();
   }
 
   @Test
@@ -326,5 +324,179 @@ class BloggerSourceTest {
         .hasMessageContaining("not retried: stop requested");
 
     bloggerFeed.verify(0, getRequestedFor(urlPathEqualTo(FEED)));
+  }
+
+  // --- short Blogger page (phase 4, catalog.md 3.8) ------------------------------------------
+
+  private static final Optional<Instant> CHANGED_SINCE =
+      Optional.of(Instant.parse("2026-09-20T00:20:47Z"));
+
+  private void verifyRequestsAt(String... startIndexes) {
+    for (String startIndex : startIndexes) {
+      bloggerFeed.verify(
+          1,
+          getRequestedFor(urlPathEqualTo(FEED)).withQueryParam("start-index", equalTo(startIndex)));
+    }
+    bloggerFeed.verify(startIndexes.length, getRequestedFor(urlPathEqualTo(FEED)));
+  }
+
+  private static List<String> externalIdsOf(List<SourceEntry> entries) {
+    return entries.stream().map(entry -> snapshotOf(entry).id().external()).toList();
+  }
+
+  @Test
+  @DisplayName(
+      "AC-CAT-51: a short page doesn't end a full listing while the reported total says more")
+  void a_short_page_does_not_end_a_full_listing_before_the_total() {
+    stubFeedPage("1", Fixtures.bloggerFeed(209, 1, 1, 100));
+    stubFeedPage("101", Fixtures.bloggerFeed(209, 101, 101, 109));
+
+    List<SourceEntry> entries = Fixtures.fetchAll(source, ELEGANT, Optional.empty());
+
+    assertThat(externalIdsOf(entries)).hasSize(209).doesNotHaveDuplicates();
+    verifyRequestsAt("1", "101");
+  }
+
+  @Test
+  @DisplayName(
+      "AC-CAT-51: the recorded 2-entry page reporting 209 has a next page at start-index 3")
+  void the_recorded_short_page_continues_after_the_entries_received() {
+    stubFeed(Fixtures.read("blogger/feed-recorded.json"));
+
+    assertThat(fetchFirstPage().next()).contains(new PageCursor(3));
+  }
+
+  static Stream<Arguments> emptyPages() {
+    return Stream.of(
+        Arguments.of("no entry key", Fixtures.bloggerFeedWithoutEntries(209, 151)),
+        Arguments.of("an empty entry array", Fixtures.bloggerFeed(209, 151, 151, 0)));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("emptyPages")
+  @DisplayName(
+      "AC-CAT-52: an empty page before the reported total makes the source unavailable, after one"
+          + " request")
+  void an_empty_page_before_the_total_stalls_the_full_listing(String kind, String emptyPage) {
+    stubFeedPage("1", Fixtures.bloggerFeed(209, 1, 1, 150));
+    stubFeedPage("151", emptyPage);
+
+    assertThatThrownBy(() -> Fixtures.fetchAll(source, ELEGANT, Optional.empty()))
+        .isInstanceOf(SourceUnavailable.class)
+        .hasMessageContainingAll("no entries", "start-index 151", "reported total");
+
+    verifyRequestsAt("1", "151");
+    assertThat(pause.pauses()).as("not retried").isEmpty();
+  }
+
+  @Test
+  @DisplayName("AC-CAT-52: an empty first page reporting 5 makes the first fetch unavailable")
+  void an_empty_first_page_before_the_total_stalls_the_full_listing() {
+    stubFeedPage("1", Fixtures.bloggerFeedWithoutEntries(5, 1));
+
+    assertThatThrownBy(this::fetchFirstPage).isInstanceOf(SourceUnavailable.class);
+
+    verifyRequestsAt("1");
+  }
+
+  @Test
+  @DisplayName("AC-CAT-53: a full page that reaches the reported total ends the listing")
+  void a_full_page_that_reaches_the_total_needs_one_request() {
+    stubFeedPage("1", Fixtures.bloggerFeed(150, 1, 1, 150));
+
+    List<SourceEntry> entries = Fixtures.fetchAll(source, ELEGANT, Optional.empty());
+
+    assertThat(entries).hasSize(150);
+    verifyRequestsAt("1");
+  }
+
+  @Test
+  @DisplayName("AC-CAT-53: a growing reported total is followed, page by page")
+  void a_growing_total_is_followed() {
+    stubFeedPage("1", Fixtures.bloggerFeed(209, 1, 1, 150));
+    stubFeedPage("151", Fixtures.bloggerFeed(220, 151, 151, 59));
+    stubFeedPage("210", Fixtures.bloggerFeed(220, 210, 210, 11));
+
+    List<SourceEntry> entries = Fixtures.fetchAll(source, ELEGANT, Optional.empty());
+
+    assertThat(externalIdsOf(entries)).hasSize(220).doesNotHaveDuplicates();
+    verifyRequestsAt("1", "151", "210");
+  }
+
+  @Test
+  @DisplayName("AC-CAT-53: a shrinking reported total that is reached ends the listing")
+  void a_shrinking_total_that_is_reached_ends_the_listing() {
+    stubFeedPage("1", Fixtures.bloggerFeed(209, 1, 1, 150));
+    stubFeedPage("151", Fixtures.bloggerFeed(180, 151, 151, 30));
+
+    List<SourceEntry> entries = Fixtures.fetchAll(source, ELEGANT, Optional.empty());
+
+    assertThat(entries).hasSize(180);
+    verifyRequestsAt("1", "151");
+  }
+
+  static Stream<Arguments> unusableTotals() {
+    return Stream.of(
+        Arguments.of("missing", ""),
+        Arguments.of("empty", "\"openSearch$totalResults\":{\"$t\":\"\"},"),
+        Arguments.of("many", "\"openSearch$totalResults\":{\"$t\":\"many\"},"));
+  }
+
+  @ParameterizedTest(name = "total {0}")
+  @MethodSource("unusableTotals")
+  @DisplayName(
+      "AC-CAT-53: without a usable total, a full listing pages until an empty page, which ends it"
+          + " without error")
+  void without_a_usable_total_an_empty_page_ends_the_full_listing(String kind, String totalMember) {
+    stubFeedPage("1", Fixtures.bloggerFeedWithTotalField(totalMember, 1, 1, 150));
+    stubFeedPage("151", Fixtures.bloggerFeedWithTotalField(totalMember, 151, 151, 0));
+
+    List<SourceEntry> entries = Fixtures.fetchAll(source, ELEGANT, Optional.empty());
+
+    assertThat(entries).hasSize(150);
+    verifyRequestsAt("1", "151");
+  }
+
+  @Test
+  @DisplayName("AC-CAT-54: a short page still ends a changes listing, whatever the total says")
+  void a_short_page_ends_a_changes_listing() {
+    stubFeed(Fixtures.bloggerFeed(209, 1, 1, 2));
+
+    SourcePage page = source.fetch(ELEGANT, CHANGED_SINCE, PageCursor.first(), SyncStop.NEVER);
+
+    assertThat(page.entries()).hasSize(2);
+    assertThat(page.hasMore()).isFalse();
+    verifyRequestsAt("1");
+  }
+
+  @Test
+  @DisplayName("AC-CAT-54: an empty page ends a changes listing without error")
+  void an_empty_page_ends_a_changes_listing_without_error() {
+    stubFeed(Fixtures.bloggerFeedWithoutEntries(209, 1));
+
+    SourcePage page = source.fetch(ELEGANT, CHANGED_SINCE, PageCursor.first(), SyncStop.NEVER);
+
+    assertThat(page.entries()).isEmpty();
+    assertThat(page.hasMore()).isFalse();
+  }
+
+  // --- withdrawal confirmation (phase 4, catalog.md 3.9) -------------------------------------
+
+  @ParameterizedTest(name = "HTTP {0} -> {1}")
+  @CsvSource({"404, GONE", "200, PRESENT"})
+  @DisplayName("AC-CAT-59: Blogger confirms a post with one GET of its feed entry")
+  void confirms_a_post_at_its_own_feed_entry(int status, PostPresence expected) {
+    String entry = FEED + "/371460637286630063";
+    bloggerFeed.stubFor(
+        get(urlPathEqualTo(entry))
+            .willReturn(aResponse().withStatus(status).withBody("{\"entry\":{}}")));
+
+    PostPresence presence =
+        source.presenceOf(ELEGANT, new SourcePostId("371460637286630063"), SyncStop.NEVER);
+
+    assertThat(presence).isEqualTo(expected);
+    bloggerFeed.verify(
+        1, getRequestedFor(urlPathEqualTo(entry)).withQueryParam("alt", equalTo("json")));
+    assertThat(bloggerFeed.getAllServeEvents()).as("no other request").hasSize(1);
   }
 }

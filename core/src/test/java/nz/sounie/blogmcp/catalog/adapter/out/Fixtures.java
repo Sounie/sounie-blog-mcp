@@ -100,6 +100,16 @@ final class Fixtures {
         .formatted(totalResultsMember, startIndex, entries);
   }
 
+  /** A Blogger feed page with no {@code entry} key at all, reporting {@code totalResults}. */
+  static String bloggerFeedWithoutEntries(int totalResults, int startIndex) {
+    return """
+        {"version":"1.0","encoding":"UTF-8","feed":{\
+        "openSearch$totalResults":{"$t":"%d"},\
+        "openSearch$startIndex":{"$t":"%d"},\
+        "openSearch$itemsPerPage":{"$t":"150"}}}"""
+        .formatted(totalResults, startIndex);
+  }
+
   /** Follows a source's pages from the first, with a safety cap. */
   static List<SourceEntry> fetchAll(BlogSource source, Site site, Optional<Instant> changedSince) {
     List<SourceEntry> entries = new ArrayList<>();
