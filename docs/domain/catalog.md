@@ -3,6 +3,8 @@
 Status: approved by the owner on 2026-10-01 (decisions recorded in section 8). The post images
 additions (ADR 0011 phase 2: section 3.6, AC-CAT-33 to AC-CAT-41, Q9 to Q13) were approved by the
 owner on 2026-10-13.
+The resilient sync HTTP additions (server robustness phase 3: section 3.7, AC-CAT-43 to AC-CAT-50, Q14 to
+Q18, ADR 0015) were approved by the owner on 2026-12-04, with the rulings recorded in section 8.
 Package: `nz.sounie.blogmcp.catalog`
 Feature tag for acceptance criteria: `CAT`
 
@@ -55,6 +57,14 @@ It is **not** responsible for:
 | Source entry | One item returned by a blog source. It is one of: **available** (carries a post snapshot), **not public** (for example a password-protected post) or **malformed** (could not be mapped, with a reason and the source post ID if one could be read). | `SourceEntry` (sealed: `Available`, `NotPublic`, `Malformed`) |
 | Blog source | Port that pages through the source entries of a site, optionally only those changed since a given instant. | `BlogSource` (domain port) |
 | Source page | One page of source entries, plus whether more pages follow. | `SourcePage` |
+| Request attempt | (server robustness phase 3) One HTTP `GET` to a blog platform and its **whole** response: connecting, any redirects, the headers and the entire body. It is bounded by the attempt timeout and the response size limit. A page fetch is one or more requests (WordPress: the posts listing plus one tag lookup per 100 tag IDs; Blogger: the feed), and each request has up to three attempts. | `JsonHttp` (`catalog.adapter.out`), outcome `AttemptOutcome` |
+| Attempt timeout | (phase 3) How long one request attempt may take, from sending to the last byte of the body: **10 s**. On expiry the exchange is cancelled and the attempt is a transient failure. | `HttpLimits.SYNC.attemptTimeout()` |
+| Response size limit | (phase 3) At most **16 MiB** of body per response. A larger body is cut off as soon as it passes the limit, never read in full, and the attempt is a permanent failure. | `HttpLimits.SYNC.maxBodyBytes()`, `CappedBody` |
+| Transient failure | (phase 3) An attempt that may succeed if tried again: a transport failure (any `IOException` from the exchange, such as a refused or reset connection, an unknown host, a TLS failure, or the attempt timeout) or HTTP **5xx**. Nothing else is transient. | `AttemptOutcome.Transient`, `ResponseStatus.TRANSIENT` |
+| Permanent failure | (phase 3) An attempt that trying again at once won't fix: any status other than 200 that is not 5xx, including **408 and 429** (owner: retrying when rate limited is not sensible, given how time-sensitive processing is), or a body over the response size limit. It is never retried. Unreadable or wrongly shaped JSON in a 200 response is not retried either. | `AttemptOutcome.Permanent`, `ResponseStatus.PERMANENT` |
+| Retry policy | (phase 3) At most **3 attempts** per request. After a transient failure it pauses, then tries again: **1 s**, then **2 s** (doubling, capped at 4 s). The first success or permanent failure ends it. When all three attempts fail transiently, the source is unavailable "after 3 attempts". **No pause and no attempt starts once the sync stop is requested**: the request then fails at once as unavailable ("not retried: stop requested"). Only `GET`s are ever sent, so every retry is idempotent. | `RetryPolicy.SYNC`, `AttemptOutcome.Stopped` |
+| Pause | (phase 3) The wait between two attempts. In production it sleeps; tests record it instead of waiting. | `Pause` (`catalog.adapter.out`, package-private) |
+| Page limit | (phase 3) At most **50 pages** per site per sync. If a source still has a next page after 50, the sync has **reached the page limit**: it ends `PARTIAL`, never `COMPLETED`, so nothing is withdrawn and a reconcile isn't marked done. | `PageLimit.PER_SYNC`, `PageLimitReached` (a `SourceUnavailable`), both in `catalog.domain.sync` |
 | Change order | The order in which a blog source returns changed entries: `OLDEST_FIRST`, `NEWEST_FIRST` or `UNORDERED`. It decides when the checkpoint may advance. WordPress is `OLDEST_FIRST` and Blogger is `NEWEST_FIRST` (both verified). | `ChangeOrder` |
 | Publish (a post) | Add a post the catalog has not seen before. | `Post.publish(...)` |
 | Revise (a post) | Apply a snapshot to a known post, checked against the post's site exactly like publish. A revision is **material** only if the title, body, body completeness, tags, canonical URL, published-at or post images changed. | `Revision Post.revise(Site site, PostSnapshot snapshot)` |
@@ -66,8 +76,8 @@ It is **not** responsible for:
 | Reconcile | A full pass over every entry of a site, ignoring the checkpoint. It applies all snapshots and then withdraws posts that were not listed. A reconcile is **due** only when the last one is *strictly* older than 24 hours, or there has never been one. `SyncAllSites.run(RECONCILE)` forces a reconcile of every site, whether due or not. | `SyncSite` in `RECONCILE` mode |
 | Sync report | Outcome of one sync: mode, outcome, pages fetched, counts of published, revised, unchanged and withdrawn posts, skipped entries with their reasons, warnings, and the checkpoint before and after. `Touched` and `Stale` revisions count as **unchanged**. A stored post that is seen as not public counts as **withdrawn**. | `SyncReport` |
 | Sync warning | Something the owner should know about that did not stop an entry being applied. Kinds: `SOURCE_NOTE` (a source-side oddity, e.g. an unresolvable WordPress tag ID); `EMPTY_LISTING_WITHDRAWALS_SUPPRESSED` (a complete reconcile listed zero entries, so nothing was withdrawn); `UNIDENTIFIED_MALFORMED_ENTRY_WITHDRAWALS_SUPPRESSED` (a reconcile met a malformed entry with no readable source post ID, so nothing was withdrawn). | `SyncWarning` (with `SyncWarning.Kind`) |
-| Sync outcome | `COMPLETED` (every page was handled), `PARTIAL` (failed after at least one page was handled), `FAILED` (no page was handled), `SKIPPED` (a sync for the same site was already running) or `STOPPED` (server robustness phase 1: the **sync stop** ended the sync at a unit boundary before every page was handled; app.md 3.10). A stopped sync follows the `PARTIAL` rules: the checkpoint moves only after fully handled pages of an oldest-first source, `afterLastPage` never runs, and in `RECONCILE` mode nothing is withdrawn and `markReconciled` does not happen (AC-APP-63). | `SyncOutcome` |
-| Sync stop | (server robustness phase 1) Our port that says whether a stop has been requested. `SyncAllSites.run(mode, stop)` passes it through `SyncSite` to `SyncRun`. It is consulted only between units: before each page fetch, before each entry of a page, and before each withdrawal of a removed site's posts. The entry in flight, including its save, its event and the indexing that event triggers, always finishes. `NEVER` never stops. The app's `StopRequest` implements it, and so does (phase 6) the app's refresh timebox (app.md 3.10, 3.12). | `SyncStop` (`catalog.application`): `stopRequested()`, `NEVER` |
+| Sync outcome | `COMPLETED` (every page was handled), `PARTIAL` (failed after at least one page was handled, including (phase 3) reaching the page limit), `FAILED` (no page was handled), `SKIPPED` (a sync for the same site was already running) or `STOPPED` (server robustness phase 1: the **sync stop** ended the sync at a unit boundary before every page was handled; app.md 3.10). A stopped sync follows the `PARTIAL` rules: the checkpoint moves only after fully handled pages of an oldest-first source, `afterLastPage` never runs, and in `RECONCILE` mode nothing is withdrawn and `markReconciled` does not happen (AC-APP-63). | `SyncOutcome` |
+| Sync stop | (server robustness phase 1) Our port that says whether a stop has been requested. `SyncAllSites.run(mode, stop)` passes it through `SyncSite` to `SyncRun`. It is consulted only between units: before each page fetch, before each entry of a page, and before each withdrawal of a removed site's posts. (Phase 3) Inside a page fetch, `SyncRun` passes it to the blog source, which consults it before every request attempt and every pause between attempts (3.7). The entry in flight, including its save, its event and the indexing that event triggers, always finishes. `NEVER` never stops. The app's `StopRequest` implements it, and so does (phase 6) the app's refresh timebox (app.md 3.10, 3.12). | `SyncStop` (`catalog.application`): `stopRequested()`, `NEVER` |
 | Refresh sync | (server robustness phase 6) A sync of every configured site in `INCREMENTAL` mode, **never upgraded** to `RECONCILE`, even for a site whose reconcile is due (or that has no checkpoint, which then gets a full listing but no withdrawals and no `markReconciled`). Otherwise exactly like `run`: removed sites' posts are withdrawn first, each site is isolated, and every site gets a report. The app runs it for a search-triggered refresh, under a timebox (app.md 3.12), and logs only the reports that **changed or failed**. | `SyncAllSites.refresh(SyncStop)` |
 | Changed or failed (a sync report) | (phase 6) Whether a sync report is worth a log line after a refresh: it published, revised or withdrew at least one post, or its outcome is `FAILED` or `PARTIAL`. `COMPLETED`, `STOPPED` or `SKIPPED` with nothing published, revised or withdrawn is not (unchanged and touched posts don't count). | `SyncReport.changedOrFailed()` |
 | Skipped entry | A source entry that was not applied, with its source post ID (if readable) and reason: `MALFORMED`, `NOT_PUBLIC` or `DUPLICATE_CANONICAL_URL`. An unresolvable WordPress tag ID is *not* a skip; it is a `SyncWarning` of kind `SOURCE_NOTE` (AC-CAT-8). | `SkippedEntry` |
@@ -136,12 +146,17 @@ behind the domain port `SiteDirectory`.
 
 ### 3.4 Ports (in `catalog.domain`)
 
-- `BlogSource`: `ChangeOrder changeOrder()`, `SourcePage fetch(Site site, Optional<Instant> changedSince, PageCursor cursor)`. It throws `SourceUnavailable` on transport or HTTP failure. Adapters choose by `Platform`.
+- `BlogSource`: `ChangeOrder changeOrder()`, `SourcePage fetch(Site site, Optional<Instant> changedSince, PageCursor cursor, SyncStop stop)` (the `stop` parameter is new in phase 3). It throws `SourceUnavailable` on transport or HTTP failure. Adapters choose by `Platform`.
   Contract for every implementation: `changedSince` is an `Instant` and must be sent to the platform **with an explicit UTC offset** (`Z` or `+00:00`), never as a zone-less local date-time. Zone-less values are interpreted in the site's local time by WordPress (AC-CAT-5).
   **No false completeness**: a source must never report a page as the last one when the listing may be truncated.
   - A response whose body has an unexpected shape (not the expected JSON object or array, or a missing entries container where one is required) is `SourceUnavailable`, never an empty page.
   - A missing or unparseable total count (`X-WP-TotalPages`, `openSearch$totalResults`) means "keep paging until a short or empty page", never "no more pages".
   - Why: a reconcile that wrongly believes it saw the complete listing would withdraw every post it did not see.
+  **Bounded and retried** (phase 3, 3.7): the signature becomes `fetch(Site site, Optional<Instant> changedSince,
+  PageCursor cursor, SyncStop stop)`. Every request a source makes is bounded in time (attempt timeout) and size
+  (response size limit). A transient failure is retried inside the adapter under the retry policy, but no attempt or pause
+  starts once `stop` reports a stop. `fetch` throws `SourceUnavailable` only once retrying is over or has been stopped, so
+  callers never retry.
 - `PostRepository`: `findById(PostId)`, `findByCanonicalUrl(CanonicalUrl)`, `findIdsBySite(SiteId)`, `findSiteIds()`, `save(Post)`, `delete(PostId)`.
 - `SyncCheckpointRepository`: `find(SiteId)`, `save(SyncCheckpoint)`, `delete(SiteId)`.
 - `SiteDirectory`: `SitesConfiguration load()`.
@@ -149,7 +164,7 @@ behind the domain port `SiteDirectory`.
 
 ### 3.5 Application use cases (`catalog.application`)
 
-- `SyncSite(siteId, mode = INCREMENTAL | RECONCILE)` returns a `SyncReport`. For each entry it loads, publishes or revises, and saves **one post at a time** (one aggregate per transaction). It then advances and saves the checkpoint according to 3.2. A reconcile withdraws only if the run `COMPLETED` (see AC-CAT-21 to AC-CAT-23). At most one sync runs per site at any moment, and a second request returns `SKIPPED`.
+- `SyncSite(siteId, mode = INCREMENTAL | RECONCILE)` returns a `SyncReport`. For each entry it loads, publishes or revises, and saves **one post at a time** (one aggregate per transaction). It then advances and saves the checkpoint according to 3.2. A reconcile withdraws only if the run `COMPLETED` (see AC-CAT-21 to AC-CAT-23). At most one sync runs per site at any moment, and a second request returns `SKIPPED`. (Phase 3) A sync fetches at most the page limit, 50 pages; a source with more ends the sync `PARTIAL` (3.7, AC-CAT-49).
 - `SyncAllSites(mode)` runs `SyncSite` for each configured site independently. A failure in one site does not stop the others. `run(INCREMENTAL)` uses `RECONCILE` only for a site whose reconcile is due. `run(RECONCILE)` forces a reconcile of every site. Before syncing, it withdraws every stored post whose site ID is not in the (valid) sites configuration, with reason `SITE_REMOVED`, and deletes that site's checkpoint (owner decision, Q5; AC-CAT-32).
 - (phase 6) `SyncAllSites.refresh(stop)` is the **refresh sync**: the same as `run`, except that each site's mode is always `INCREMENTAL`. Which per-site mode applies is a strategy chosen once per entry point (`run`: the requested mode, upgraded when due; `refresh`: `INCREMENTAL`), so the shared loop has no flag (AC-CAT-42). `SyncReport.changedOrFailed()` decides which of its reports the app logs (owner ruling: refreshes log quietly). Whether an outcome counts as a failure is owned by the `SyncOutcome` variant, so the report's rule has no outcome switch.
 - `GetPost(PostId | url)` returns `Optional<PostView>`. URL lookup **normalises**: lower-case scheme and host, `http` is treated as `https`, the fragment is dropped, the default port is dropped, and a trailing slash on the path is ignored. The query string is kept.
@@ -180,6 +195,114 @@ Images flow unchanged through every layer: `PostSnapshot.images` → `PostConten
 `ListCatalogPosts` → `CatalogPostState`, and `PostFile` (written as format 2, with an `images`
 array of `{url, altText, caption}` objects; format 1 is still read, with no images, per Q9). `Post.restore` takes the images too. `PostView` (`get_post`) does
 **not** show images in this phase (Q12).
+
+### 3.7 Resilient sync HTTP (server robustness phase 3, ADR 0015; approved 2026-12-04)
+
+Review findings sync 1, 4 and 5. Owner ruling (2026-12-02): "Consider timeouts and retrying rather than a single
+potentially slow attempt impacting the sync."
+
+**Problem today.** `JsonHttp` calls `HttpClient.send(…, ofString)` once. Its 30 s request timeout ends when the headers
+arrive (plan, phase 3), so a source that trickles its body, or sends an endless one, holds the single
+`sync-and-reconcile` thread indefinitely and buffers the whole body. One slow or reset connection fails the site at
+once. A source that always reports another page is followed for ever.
+
+**Shape of the fix.** Retrying, the time bound and the size bound all live **inside the HTTP adapter** (`JsonHttp`),
+per request. The one port change is that `BlogSource.fetch` gains a `SyncStop stop` parameter (Q14). `SyncRun` passes its
+own stop, so the app's `StopRequest` at shutdown and a refresh's `RefreshTimebox` both reach the retry loop with no new
+wiring. `SyncRun`'s outcome rules and the app's wiring don't change: `BlogSources.overHttp()` and the public source
+constructors keep their signatures and get the production limits. Test fakes of `BlogSource` take the extra parameter.
+The page limit is the only change in the application layer, because it is about a sync run, not about HTTP.
+
+Each decision has one owning type, tested there; callers compose them without branching.
+
+| Decision | Owner | Rule |
+|---|---|---|
+| How long one attempt may take | `JsonHttp`'s attempt, with `HttpLimits(Duration attemptTimeout, int maxBodyBytes)` (record, `catalog.adapter.out`, package-private; `HttpLimits.SYNC` = 10 s, 16 MiB) | The request is sent with `HttpClient.sendAsync` and the attempt waits at most `attemptTimeout` for the **whole** response (`CompletableFuture.get` with a timeout). On expiry it cancels the future and the attempt is `Transient`. Redirects followed by the client are inside the same bound. The request's own `timeout(…)` is set to the same value, and the client's connect timeout drops to 5 s; whichever fires, the attempt is `Transient`. This is the pattern `HttpImageSource` already uses (search.md 3.7). The compact constructor rejects a zero or negative timeout and a non-positive size. |
+| Whether a body is too large | `CappedBody` (a catalog copy of search's body subscriber; `catalog.adapter.out`, package-private) | Collects at most `maxBodyBytes`; one byte more cuts the body and cancels the exchange, so an oversized body is never read in full. The attempt is then `Permanent` ("larger than 16 MiB"). The client may fail the exchange after the cut rather than deliver the cut body; that failure is still reported as too large, never as `Transient` (the race `HttpImageSource` already handles). A body exactly at the limit is kept. |
+| What a status means | `ResponseStatus` enum (`OK`, `TRANSIENT`, `PERMANENT`), a rule table like search's `FetchStatus` | 200 is `OK` (as today: only 200 is a success). Every status of 500 or more is `TRANSIENT`. Anything else is `PERMANENT`, **including 408 and 429** (Q15: retrying when rate limited is not sensible, given how time-sensitive processing is). Each constant turns the received response into its `AttemptOutcome`. |
+| What one attempt gave | `AttemptOutcome` sealed interface: `Succeeded(String body, HttpHeaders headers)`, `Transient(String reason)`, `Permanent(String reason)`, `Stopped(String reason)` | A result, not an exception (ADR 0004 rule 6): failures are expected outcomes here. Every `IOException` from the exchange (including the attempt timeout) is `Transient`. An interrupt (which the job never sends, ADR 0012) restores the flag and is `Permanent`, so it isn't retried. `Stopped` is what a `Transient` becomes when the stop prevents the next pause or attempt. |
+| Whether to try again | The `AttemptOutcome` variant: `AttemptOutcome orElseRetry(Supplier<AttemptOutcome> retry)` | `Transient` calls `retry`; `Succeeded`, `Permanent` and `Stopped` return themselves. So the retry loop never asks what kind of outcome it holds. |
+| Whether a stop prevents the next pause or attempt | `RetryPolicy`'s one guard, `unlessStopped(SyncStop stop, Supplier<AttemptOutcome> next, String reason)` (the only conditional in the policy) | Once `stop.stopRequested()` is true it returns `Stopped(reason)` without calling `next` (the reason is the last transient failure's, or "not requested" for a first attempt); otherwise it returns `next.get()`. A retry is two guarded steps: **before the pause**, then **before the attempt**. So a stopped run neither sleeps for nothing nor sends another request. The first attempt of each request is guarded too. After a stop the page can't be handled anyway (`SyncRun` checks the stop before each entry), so a WordPress tag lookup that hasn't started is not worth sending. |
+| How many attempts, and the pause between them | `RetryPolicy(int attempts, Duration firstPause, Duration maxPause)` (record, `catalog.adapter.out`, package-private; `RetryPolicy.SYNC` = 3, 1 s, 4 s) | `Duration pauseAfter(int failedAttempts)` = `min(firstPause × 2^(failedAttempts − 1), maxPause)`, so 1 s, 2 s (and 4 s, 4 s … for a longer policy). `AttemptOutcome run(Supplier<AttemptOutcome> attempt, Pause pause, SyncStop stop)` makes the first attempt (guarded), then up to `attempts − 1` more through `orElseRetry`. Each retry is guarded before `pause.pause(pauseAfter(n))` and again before the attempt. The compact constructor requires `attempts ≥ 1`, `firstPause ≥ 0` and `maxPause ≥ firstPause`. No jitter (Q16). |
+| How the final outcome becomes the port's answer | `AttemptOutcome.body()` on the variant | `Succeeded` returns the body and headers. `Transient` throws `SourceUnavailable("<reason> (after 3 attempts)")`, which names the last failure. `Permanent` throws `SourceUnavailable("<reason>")`. `Stopped` throws `SourceUnavailable("<reason> (not retried: stop requested)")`. `JsonHttp.get` then parses the JSON as today; unreadable JSON is `SourceUnavailable` and is not retried. |
+| How tests control time | `Pause` (functional interface, `catalog.adapter.out`, package-private; `Pause.SLEEP` in production) and package-private constructors `JsonHttp(HttpClient, HttpLimits, RetryPolicy, Pause)`, `WordPressSource(JsonHttp, HtmlToText, Function<Site, URI>)`, `BloggerSource(JsonHttp, HtmlToText, Function<Site, URI>)` | Tests record pauses instead of sleeping, and use a short attempt timeout (a few hundred ms) and a small size limit against WireMock. A scripted `SyncStop` (our port) requests a stop at a chosen point, for example from inside the recording `Pause` or after the n-th attempt. Production constructors are unchanged and use `HttpLimits.SYNC`, `RetryPolicy.SYNC` and `Pause.SLEEP`. `Pause` and `SyncStop` are our own abstractions, so doubles are allowed; the HTTP side is always real (WireMock). |
+| How the stop reaches the retry loop | `BlogSource.fetch(…, SyncStop stop)` → `WordPressSource` / `BloggerSource` → `JsonHttp.get(base, path, query, stop)` → `RetryPolicy.run` | A parameter per call, not per instance, so each run's own stop applies (the shutdown `StopRequest`, or a refresh's `RefreshTimebox`). It is a port object, not a flag (ADR 0004 rule 5). |
+| How many pages one sync reads | `PageLimit(int pages)` (record, `catalog.domain.sync`; `PageLimit.PER_SYNC` = 50) and `PageLimitReached extends SourceUnavailable` | `void beforeFetch(int pagesFetched)` throws `PageLimitReached` when `pagesFetched` has reached the limit. `SyncRun` calls it just before each `source.fetch(…, stop)`, after the stop check. The existing `catch (SourceUnavailable)` turns it into `PARTIAL` (at least 50 pages were handled), with the message "stopped at the page limit of 50 pages; the listing may continue". So `SyncRun` gains no branch. The compact constructor requires `pages ≥ 1`. |
+
+`JsonHttp.get` then reads as a straight line: build the `GET` → `retry.run(() -> attempt(request), pause, stop)` →
+`.body()` → parse.
+
+**What a failure does to the run (unchanged).** Exhausted retries, a permanent failure, a retry prevented by a stop and
+the page limit all reach `SyncRun` as `SourceUnavailable`. (A stopped retry is reported as a failure, not as `STOPPED`:
+the page couldn't be read, and both follow the same no-withdrawal rules.) AC-CAT-18 to AC-CAT-20 and AC-CAT-22 still apply: `FAILED` on the first page,
+otherwise `PARTIAL`. The checkpoint stays at the last fully handled page of an oldest-first source, or is unchanged for
+newest-first. Nothing is withdrawn and `markReconciled` doesn't happen. The site's report carries the message, and
+the other sites still sync (AC-CAT-26). Because the checkpoint keeps its progress, an oldest-first site that hit the
+page limit continues from there on its next incremental sync. A reconcile of a site with more than 50 pages can never
+complete, and says so every day in its report (Q17).
+
+**Time bounds and the stop.** Between units the stop is consulted as in phase 1 (before each page and each entry).
+Inside a page fetch, the retry loop also consults it before every attempt and every pause (Q14). So once a stop is
+requested, a page fetch costs at most **the one attempt already in flight**. What one page fetch can cost the job thread:
+
+| Case | Bound |
+|---|---|
+| Normal page (today's sites) | Well under a second per request. |
+| No stop: one request whose every attempt fails slowly | 3 × 10 s + 1 s + 2 s = **33 s**. |
+| No stop: one Blogger page (one request) | 33 s. |
+| No stop: one WordPress page (posts listing plus its tag lookups, one per 100 distinct tag IDs; one lookup today) | 33 s per request, so **66 s** with one tag lookup. |
+| **After a stop is requested** (shutdown, or a refresh past its budget) | At most the attempt in flight: **10 s**. No pause, no further attempt, and no tag lookup that hasn't started. |
+| A whole site sync | At most 50 pages. A source failing every attempt ends the sync at its first failed page, after 33 to 66 s, unless a stop cuts it short. |
+
+- **Shutdown.** The stop is requested first, so a page fetch in flight ends within the attempt in flight (at most 10 s),
+  which matches the job's 10 s bound. At the very worst the bound is just reached, and the process exits around the
+  fetch with one stderr line, as in phase 1. A page fetch writes nothing, so nothing is lost or half-written.
+- **Refresh timebox.** Once the 5 s budget is spent, a refresh overruns by at most one unit: a post with its images, or
+  the attempt in flight of a page fetch (**at most 10 s**, so a refresh ends within about 15 s of starting). Without
+  the stop reaching the retry loop this could have been 33 to 66 s. Searches don't wait for the refresh (ADR 0014),
+  and a page fetch holds no model gate, so the only effect is that a scheduled run that comes due starts that much later.
+- **Scheduled and startup runs** have no deadline (Q18), so with no stop a failing source can cost them 33 to 66 s per
+  page fetch. The basis for accepting this: those runs are independent of user requests, and searches never wait on the
+  job thread (they answer from the current index and only *request* a refresh).
+
+**Out of scope.**
+- Image fetching (`search.adapter.out.HttpImageSource`) shares no code with `JsonHttp`. It already bounds the whole
+  response (30 s) and its size, and an `Unavailable` image is retried by the next reconcile. Its body subscriber is
+  copied, not shared: each context owns its adapters, and `shared` is the published language only (ADR 0006).
+- No retry of 408 or 429, no `Retry-After`, no jitter, no circuit breaker and no per-site sync deadline (Q15, Q16, Q18). No limit on the number of tag lookups
+  beyond what the response size limit implies.
+
+**Planned changes to `docs/reference/lifecycle.md`** (same PR, `CLAUDE.md` definition of done item 5):
+- **5.1, units table, Sync "a page" row:** "Fetch one source page: one or more HTTP requests, each with up to 3 attempts of
+  at most 10 s (whole response, body included), 1 s and 2 s apart, and at most 16 MiB of body. No attempt or pause starts
+  once a stop is requested. At most 50 pages per site per sync. A page fetch writes nothing."
+- **5.1, after the table:** add "Inside a page fetch, the stop is also consulted before every request attempt and every
+  pause between attempts (catalog.md 3.7). So after a stop a page fetch ends within the attempt in flight (at most 10 s),
+  and the site reports `FAILED` or `PARTIAL` if that attempt failed."
+- **5.2, Timebox bullet:** replace "It can overrun by one unit (a page fetch, or a post with its images)." with "It can
+  overrun by one unit: a post with its images, or the attempt in flight of a page fetch (at most 10 s), since no retry
+  or pause starts after the budget is spent (catalog.md 3.7)."
+- **6, last paragraph of the stop:** replace "A page fetch in flight is awaited within the same bound; it writes nothing,
+  so if the bound passes the process exits around it (phase 3 bounds the fetch itself)." with "A page fetch in flight is
+  awaited within the same bound. Once the stop is requested it makes no further attempt and no pause, so it ends within
+  the attempt in flight, at most 10 s (catalog.md 3.7). It writes nothing, so if the bound is reached the process exits
+  around it."
+- **9, failure modes:** the "HTTP stall" and "transient source failure" rows: "Current handling" becomes "As target.",
+  and the target text gains the numbers (10 s per attempt; 3 attempts; 1 s and 2 s pauses; 5xx and transport failures
+  only, with 408 and 429 not retried; no retry after a stop; 16 MiB; 50 pages). Two new rows, phase 3: "A response over
+  16 MiB: cut off, not read in full, not retried; the site's sync is `FAILED` or `PARTIAL`, nothing withdrawn." and "A
+  source that keeps reporting more pages: the sync stops after 50 pages as `PARTIAL`; nothing withdrawn; an oldest-first
+  source continues from its checkpoint next time."
+- **10, open decisions:** a "Settled in phase 3 (approved by the owner 2026-12-04; catalog.md 3.7, ADR 0015)" table:
+  - per-attempt timeout 10 s, connect 5 s;
+  - 3 attempts, pauses 1 s and 2 s, cap 4 s, no jitter;
+  - transient means transport failures and 5xx; 408 and 429 are not retried;
+  - retries consult the stop before each pause and attempt;
+  - 16 MiB response size limit;
+  - 50-page limit, giving `PARTIAL`;
+  - no per-site deadline, because scheduled runs are independent of user requests.
+- **1 and 3:** no change. No thread is added or changed: the JDK HTTP client's own threads already existed, and
+  `sendAsync` doesn't add any that we own. The job is still never interrupted.
 
 ## 4. Domain events
 
@@ -476,6 +599,73 @@ And `run(INCREMENTAL, SyncStop.NEVER)` on the same state still syncs A and C in 
 And given a stored post of a site no longer configured, `refresh` withdraws it with `SITE_REMOVED`, as `run` does (AC-CAT-32).
 And (quiet refresh logging) `changedOrFailed()` is true for a report with one post published, one revised, or one withdrawn, and for any `FAILED` or `PARTIAL` report; it is false for `COMPLETED`, `STOPPED` and `SKIPPED` reports that published, revised and withdrew nothing, including one with unchanged or touched posts.
 
+### Resilient sync HTTP (server robustness phase 3, 3.7)
+
+Adapter ACs (43 to 47) run `JsonHttp` and both sources against real HTTP (WireMock: scenarios for sequences of
+responses, `withFixedDelay`, `withChunkedDribbleDelay`, `withFault`). They use a short attempt timeout, a small size limit
+and a recording `Pause`. The stop is `SyncStop.NEVER` unless an AC says otherwise. Where a test is about `JsonHttp`
+alone, it is written once there, not repeated per source.
+
+**AC-CAT-43: An attempt that doesn't complete within the attempt timeout is a transient failure, even after the headers arrived.** (adapter)
+Given an attempt timeout of 500 ms, and an endpoint that sends status 200 and its headers at once, then dribbles a valid body over 3 s,
+When `JsonHttp.get` is called,
+Then each attempt ends at the timeout, 3 requests are made, the recorded pauses are [1 s, 2 s], and `SourceUnavailable` is thrown naming the timeout and "after 3 attempts". The call returns in well under the 9 s the three dribbles would take.
+And the same holds when the headers themselves are delayed beyond the timeout (`withFixedDelay`).
+And given a body that arrives within the timeout, the response is returned after one request and no pause.
+
+**AC-CAT-44: A transient failure is retried, and a later success is used.** (adapter)
+Given an endpoint that answers HTTP 503, then resets the connection, then answers 200 with a valid listing,
+When the page is fetched,
+Then the page is returned with its entries, 3 requests are made, and the recorded pauses are [1 s, 2 s].
+And each of 500, 502 and 504 followed by a 200 gives the page after 2 requests and one 1 s pause.
+And this holds through `WordPressSource.fetch` (posts listing and tag lookup) and through `BloggerSource.fetch` (one wiring test each).
+
+**AC-CAT-45: Exhausted retries make the source unavailable.** (adapter)
+Given an endpoint that answers HTTP 503 every time,
+When `JsonHttp.get` is called,
+Then exactly 3 requests are made, the recorded pauses are [1 s, 2 s] (no pause after the last attempt), and `SourceUnavailable` is thrown with a message containing "HTTP 503" and "after 3 attempts".
+And what the sync does with it is unchanged: AC-CAT-18 to AC-CAT-20 and AC-CAT-22 (`FAILED` on the first page, otherwise `PARTIAL`; checkpoint rules; nothing withdrawn).
+
+**AC-CAT-46: A permanent failure is not retried.** (adapter)
+Given an endpoint that answers HTTP 404 (and, separately, 400, 401, 403, 408, 410 and 429, each followed by a 200 that must not be requested),
+When `JsonHttp.get` is called,
+Then exactly 1 request is made, no pause is recorded, and `SourceUnavailable` names the status, without "after 3 attempts".
+And a 200 whose body is not JSON, or (through the sources) is JSON of the wrong shape (catalog.md 3.4), is `SourceUnavailable` after exactly 1 request.
+
+**AC-CAT-47: A response over the size limit is cut off and not retried.** (adapter)
+Given a size limit of 1,024 bytes,
+When an endpoint answers 200 with a 1,025-byte body, once with a `Content-Length` and once chunked without one,
+Then `SourceUnavailable` says the response is larger than the limit, exactly 1 request is made, and no pause is recorded.
+And a body of exactly 1,024 bytes of valid JSON is returned.
+And a body of several megabytes is cut off without being read in full: the call returns before a dribbled oversized body has finished sending.
+
+**AC-CAT-48: The retry policy pauses 1 s, then 2 s, doubling up to its cap.** (unit, `RetryPolicy` and `AttemptOutcome`, recording `Pause`, supplier of scripted outcomes)
+Given `RetryPolicy.SYNC` (3 attempts, 1 s, 4 s),
+When the attempts give `Transient`, `Transient`, `Succeeded`,
+Then the result is that `Succeeded`, the supplier was called 3 times, and the pauses were [1 s, 2 s].
+And `Transient` × 3 gives the last `Transient` after pauses [1 s, 2 s]; `Permanent` first gives that `Permanent` after 1 call and no pause; `Succeeded` first gives 1 call and no pause.
+And a policy of 5 attempts, 1 s and cap 4 s pauses [1 s, 2 s, 4 s, 4 s] when every attempt is `Transient`; a policy of 1 attempt never pauses.
+And constructing a policy with 0 attempts, a negative first pause, or a cap below the first pause is rejected; so is `HttpLimits` with a zero or negative timeout or a size limit below 1.
+And `ResponseStatus` maps 200 to `OK`; 500, 503 and 599 to `TRANSIENT`; and 201, 204, 301, 400, 404, 408, 429 and 499 to `PERMANENT`.
+And `Stopped` is final: `orElseRetry` returns it without calling the retry, and `body()` throws `SourceUnavailable` containing "not retried: stop requested".
+
+**AC-CAT-49: A sync stops at the page limit as `PARTIAL`, never `COMPLETED`.** (application, fake `BlogSource` that always reports a next page; `PageLimit` itself is unit tested)
+Given an oldest-first site with stored post `sounie-wp:1`, a `RECONCILE`-mode sync, and a source whose every page holds one other entry and reports a next page,
+When the site is synced,
+Then exactly 50 pages are fetched and handled, no 51st is requested, the outcome is `PARTIAL` with an error naming the page limit of 50 pages, `sounie-wp:1` is not withdrawn, `lastReconciledAt` is unchanged, and the checkpoint is at page 50's greatest `updatedAt`.
+And a source of exactly 50 pages whose 50th has no next page `COMPLETES` (boundary).
+And `PageLimit.beforeFetch` allows 0 to 49 pages fetched and throws `PageLimitReached` at 50; `new PageLimit(0)` is rejected.
+
+**AC-CAT-50: A stop requested while a request is failing transiently gets no further attempt and no pause.** (unit on `RetryPolicy` with scripted outcomes, a recording `Pause` and a scripted `SyncStop`; plus one adapter test through `JsonHttp` against WireMock)
+Given `RetryPolicy.SYNC` and a first attempt that is `Transient` ("HTTP 503"), with the stop requested during that attempt,
+When the policy runs,
+Then the attempt supplier is called once, no pause is recorded, and the result is `Stopped`, whose `body()` throws `SourceUnavailable` containing "HTTP 503" and "not retried: stop requested".
+And given the stop is requested during the first pause (the recording `Pause` requests it), the second attempt is not made: 1 attempt, pauses [1 s], `Stopped`.
+And given a stop already requested before the first attempt, no attempt and no pause are made, and the result is `Stopped`.
+And given a stop requested during a first attempt that then `Succeeded` (or is `Permanent`), that outcome is returned unchanged: the stop only prevents retries and new attempts.
+And (adapter) given an endpoint that always answers 503 and a stop requested after the first request, `JsonHttp.get` makes exactly 1 request, records no pause and throws `SourceUnavailable` "… (not retried: stop requested)".
+And (application, existing fakes) `SyncRun` passes its own `SyncStop` to `BlogSource.fetch`: a fake source records the stop it was given, and it is the one passed to `SyncSite.run`. What the run then reports follows AC-CAT-18 to AC-CAT-20 (`FAILED` on the first page, otherwise `PARTIAL`; nothing withdrawn).
+
 ## 8. Decisions and open questions
 
 - **Q1 (resolved 2026-10-01, owner): full Blogger text, option (a).** The owner will switch Blogger Settings, Site feed, "Allow blog feed" to *Full*. There is no scraping and no API v3. `BodyCompleteness` is kept: posts stored as `SUMMARY` before the switch upgrade to `FULL` through AC-CAT-14.
@@ -518,4 +708,34 @@ And (quiet refresh logging) `changedOrFailed()` is true for a report with one po
   - The live WordPress site uses `<figure class="wp-block-image">` with `<figcaption>`, which is covered. It uses `loading="lazy"` with a real `src`, so no lazy-load attribute handling is needed.
   - Blogger wraps images in `div.separator`/`a.imageanchor` and has no captions.
 - **Q12 (resolved 2026-10-13, owner): accepted as modelled.** `get_post` shows no images in this phase, and `PostView` is unchanged.
+- **Q14 (resolved 2026-12-04, owner; server robustness phase 3): retries see the sync stop.** This reverses the proposal
+  to keep retries stop-unaware. Before retrying, the retry loop checks whether a stop has been requested, both before the pause
+  and before the next attempt, so a stopped run doesn't sleep for nothing. If one has, the request fails at once as
+  `SourceUnavailable`: the run is `FAILED` or `PARTIAL`, and nothing is withdrawn. The stop reaches the adapter as a
+  `SyncStop` parameter on `BlogSource.fetch` (a port object, not a flag), passed by `SyncRun` (3.7, AC-CAT-50). After a
+  stop, a page fetch costs at most the attempt in flight (10 s), not the 33 to 66 s retry chain.
+- **Q15 (resolved 2026-12-04, owner): transient means transport failures and 5xx only.** 408 and 429 are permanent:
+  one attempt, no pause. Owner: "Given time sensitivity of processing, retrying when rate limited is not sensible."
+  `Retry-After` is not honoured. (This differs on purpose from the image fetch's `FetchStatus`, search.md 3.7.)
+- **Q16 (resolved 2026-12-04, owner): the numbers are accepted as proposed:**
+  - **attempt timeout 10 s**: several times a normal page fetch, and it equals the job's shutdown bound, so the one attempt
+    in flight at a stop still fits;
+  - **3 attempts**: the common default; it rides out a blip or a reset connection without tripling a long outage much;
+  - **pauses of 1 s then 2 s, doubling, cap 4 s**: standard exponential backoff, short enough that a failing site costs at
+    most 3 s of waiting; the cap only matters if the attempts are ever raised;
+  - **no jitter**: one client making one request at a time, so there is no herd to spread;
+  - **response size limit 16 MiB**: a full WordPress page (100 posts with content) is expected to be a few MiB, so this leaves
+    headroom while keeping the buffered body and its parsed tree to a bounded few hundred MB at worst;
+  - **connect timeout 5 s** (from 10 s): half an attempt, so an unreachable host fails clearly as a connect failure;
+  - **page limit 50**: 5,000 WordPress or 7,500 Blogger posts, 25 times the largest site today (Blogger, 2 pages).
+  All are constants, like phase 6's timebox.
+- **Q17 (resolved 2026-12-04, owner): reaching the page limit is `PARTIAL`**, not a new outcome. It is a failure to read
+  the whole listing, so it must never be `COMPLETED` (3.4, no false completeness). It reuses `SourceUnavailable`'s path, so
+  `SyncRun` needs no new branch. An oldest-first site still makes progress across runs through its checkpoint.
+- **Q18 (resolved 2026-12-04, owner): no overall deadline per site sync.** Scheduled and startup runs stay untimed. The
+  basis: **scheduled runs are independent of user requests**, because searches never wait on the job thread (they answer
+  from the current index and only request a refresh). A slow sync therefore delays only later job runs, never an answer.
+  The attempt timeout, retry policy, size limit and page limit still bound a misbehaving source, and a refresh keeps its
+  5 s timebox, which the stop-aware retries now enforce to within one attempt. A pathological source that answers each
+  request just inside 10 s for 50 pages could hold a scheduled run for minutes. That is accepted.
 - **Q13 (note for phase 3, not a catalog question):** a tracking pixel without declared `width`/`height` cannot be detected without fetching it. Phase 3's `ImageSource` should drop decoded images smaller than 64 px on either side.
