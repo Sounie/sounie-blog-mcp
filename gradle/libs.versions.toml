@@ -5,14 +5,14 @@ archunit = "1.5.1"
 pitestCore = "1.30.0"
 pitestJunit5 = "1.2.3"
 googleJavaFormat = "1.36.1"
-jackson = "3.2.4"
+jackson = "3.3.0"
 # Jackson 2 arrives only transitively (langchain4j-core); pinned via its BOM for security fixes.
-jackson2 = "2.22.4"
+jackson2 = "2.23.0"
 jsoup = "1.24.1"
 wiremock = "3.13.2"
-pmd = "7.29.0"
-langchain4j-embeddings-bge-small-en-v15-q = "1.24.0-beta34"
-langchain4j = "1.24.0"
+pmd = "7.30.0"
+langchain4j-embeddings-bge-small-en-v15-q = "1.24.1-beta34"
+langchain4j = "1.24.1"
 djl = "0.40.0"
 # ADR 0010: the q8 EmbeddingGemma 2 graph needs 1.31+ (1.20, via LangChain4j, rejects it).
 onnxruntime = "1.32.0"
@@ -46,4 +46,4 @@ findsecbugs = { module = "com.h3xstream.findsecbugs:findsecbugs-plugin", version
 spotless = { id = "com.diffplug.spotless", version = "8.12.0" }
 pitest = { id = "info.solidsoft.pitest", version = "1.19.0" }
 shadow = { id = "com.gradleup.shadow", version = "9.6.1" }
-spotbugs = { id = "com.github.spotbugs", version = "6.5.13" }
+spotbugs = { id = "com.github.spotbugs", version = "6.5.15" }
