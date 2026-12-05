@@ -32,5 +32,7 @@ explanations hard-coded the redirect, size and minimum-side limits held in adapt
 
 ## Consequences
 - Doc comments get the same safety as code for references; their meaning still relies on review.
-- Imports used only by Javadoc links are allowed. ArchUnit reads bytecode, so such imports don't count as dependencies,
-  but a link should still point inward or within the same layer.
+- Imports used only by Javadoc links are allowed. ArchUnit reads bytecode, so it cannot see them: a link must respect
+  every ArchUnit rule as if it were code, including the narrow ones (`app.mcp` does not depend on the rest of `app`;
+  `shared.query` and `shared.storage` use JDK types only; no sub-package cycles). Where a link would cross one of those
+  rules, keep the name in `{@code}`.
