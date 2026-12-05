@@ -11,6 +11,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.okJson;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathMatching;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static nz.sounie.blogmcp.catalog.domain.site.TestSites.SOUNIE_WP;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -53,9 +54,12 @@ class WordPressSourceTest {
   private static final String POSTS = "/wp-json/wp/v2/posts";
   private static final String TAGS = "/wp-json/wp/v2/tags";
 
+  /** WireMock's own gzip is off, so each test serves exactly the coding it names (3.10). */
   @RegisterExtension
   static final WireMockExtension wordPressApi =
-      WireMockExtension.newInstance().options(wireMockConfig().dynamicPort()).build();
+      WireMockExtension.newInstance()
+          .options(wireMockConfig().dynamicPort().gzipDisabled(true))
+          .build();
 
   private final RecordingPause pause = new RecordingPause();
   private WordPressSource source;
@@ -185,6 +189,43 @@ class WordPressSourceTest {
             "AI hallucination", "AI performance analysis", "AI strengths and weaknesses");
     assertThat(snapshotOf(page.entries().get(1)).id().sourcePostId())
         .isEqualTo(new SourcePostId("27"));
+  }
+
+  /** A posts or tags response with WordPress's paging headers. */
+  private static ResponseDefinitionBuilder wordPressJson(byte[] body, String totalPages) {
+    return aResponse()
+        .withHeader("Content-Type", "application/json; charset=UTF-8")
+        .withHeader("X-WP-Total", "200")
+        .withHeader("X-WP-TotalPages", totalPages)
+        .withBody(body);
+  }
+
+  @Test
+  @DisplayName(
+      "AC-CAT-61: a gzip posts page and tag lookup give the same page as the uncompressed ones")
+  void a_gzip_posts_page_and_tag_lookup_map_as_the_uncompressed_ones() {
+    String posts = Fixtures.read("wordpress/posts-recorded.json");
+    String tags = Fixtures.read("wordpress/tags-recorded.json");
+    wordPressApi.stubFor(
+        get(urlPathEqualTo(POSTS)).willReturn(wordPressJson(posts.getBytes(UTF_8), "2")));
+    SourcePage uncompressed = fetchFirstPage();
+    assertThat(uncompressed.hasMore()).isTrue();
+    assertThat(snapshotOf(uncompressed.entries().getFirst()).tags()).isNotEmpty();
+
+    wordPressApi.resetAll();
+    wordPressApi.stubFor(
+        get(urlPathEqualTo(POSTS))
+            .willReturn(
+                wordPressJson(GzipBytes.of(posts), "2").withHeader("Content-Encoding", "gzip")));
+    wordPressApi.stubFor(
+        get(urlPathEqualTo(TAGS))
+            .willReturn(
+                wordPressJson(GzipBytes.of(tags), "1").withHeader("Content-Encoding", "gzip")));
+    SourcePage gzipped =
+        newSource().fetch(SOUNIE_WP, Optional.empty(), PageCursor.first(), SyncStop.NEVER);
+
+    assertThat(gzipped).isEqualTo(uncompressed);
+    wordPressApi.verify(moreThanOrExactly(1), getRequestedFor(urlPathEqualTo(TAGS)));
   }
 
   @Test

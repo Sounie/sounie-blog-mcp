@@ -45,9 +45,12 @@ class BloggerSourceTest {
 
   private static final String FEED = "/feeds/posts/default";
 
+  /** WireMock's own gzip is off, so each test serves exactly the coding it names (3.10). */
   @RegisterExtension
   static final WireMockExtension bloggerFeed =
-      WireMockExtension.newInstance().options(wireMockConfig().dynamicPort()).build();
+      WireMockExtension.newInstance()
+          .options(wireMockConfig().dynamicPort().gzipDisabled(true))
+          .build();
 
   private final RecordingPause pause = new RecordingPause();
   private BloggerSource source;
@@ -104,6 +107,27 @@ class BloggerSourceTest {
         .containsExactlyInAnyOrder("Atlassian 1600", "Fresh blogs", "March 2026");
     assertThat(snapshotOf(page.entries().get(1)).id().external())
         .isEqualTo("elegant:3145279241138581814");
+  }
+
+  @Test
+  @DisplayName("AC-CAT-61: a gzip feed page gives the same page as the uncompressed one")
+  void a_gzip_feed_page_maps_as_the_uncompressed_one() {
+    String feed = Fixtures.read("blogger/feed-recorded.json");
+    stubFeed(feed);
+    SourcePage uncompressed = fetchFirstPage();
+    assertThat(uncompressed.hasMore()).isTrue();
+
+    bloggerFeed.resetAll();
+    bloggerFeed.stubFor(
+        get(urlPathEqualTo(FEED))
+            .willReturn(
+                aResponse()
+                    .withHeader("Content-Type", "application/json; charset=UTF-8")
+                    .withHeader("Content-Encoding", "gzip")
+                    .withBody(GzipBytes.of(feed))));
+    SourcePage gzipped = fetchFirstPage();
+
+    assertThat(gzipped).isEqualTo(uncompressed);
   }
 
   @Test

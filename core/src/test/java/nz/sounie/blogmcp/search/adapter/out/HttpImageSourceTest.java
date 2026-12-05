@@ -178,6 +178,8 @@ class HttpImageSourceTest {
 
       assertThat(pixels.width()).isEqualTo(100);
       assertThat(pixels.height()).isEqualTo(80);
+      // AC-CAT-66: images are already compressed, so an image fetch doesn't ask for compression.
+      server.verify(getRequestedFor(urlEqualTo("/photo.jpg")).withoutHeader("Accept-Encoding"));
     }
 
     @Test
