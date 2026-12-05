@@ -4,14 +4,11 @@ import java.util.Set;
 
 /** What a sync response's status means for the attempt (catalog.md 3.7). */
 enum ResponseStatus {
-  /** 200: read the body. */
+  /** 200: read the body through its content coding (catalog.md 3.10). */
   OK {
     @Override
     AttemptOutcome outcome(ReceivedResponse response) {
-      return response
-          .text()
-          .<AttemptOutcome>map(text -> new AttemptOutcome.Succeeded(text, response.headers()))
-          .orElseGet(() -> new AttemptOutcome.Permanent(response.tooLarge()));
+      return response.decodedBody();
     }
   },
   /** 401, 403, 404 and 410: the post is gone for a confirmation; permanent for a listing. */
