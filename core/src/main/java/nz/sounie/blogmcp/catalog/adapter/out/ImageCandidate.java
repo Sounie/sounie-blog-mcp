@@ -3,6 +3,7 @@ package nz.sounie.blogmcp.catalog.adapter.out;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.Optional;
+import java.util.regex.Pattern;
 import nz.sounie.blogmcp.catalog.domain.post.CanonicalUrl;
 import nz.sounie.blogmcp.catalog.domain.post.PostImage;
 import org.jsoup.nodes.Element;
@@ -26,6 +27,8 @@ record ImageCandidate(
     String altText,
     String caption) {
 
+  private static final Pattern WHITESPACE = Pattern.compile("\\s+");
+
   /** Reads the candidate from an {@code <img>} element. */
   static ImageCandidate of(Element img, CanonicalUrl postUrl) {
     return new ImageCandidate(
@@ -35,7 +38,7 @@ record ImageCandidate(
         img.attr("class"),
         img.attr("width"),
         img.attr("height"),
-        img.attr("alt").replaceAll("\\s+", " ").strip(),
+        WHITESPACE.matcher(img.attr("alt")).replaceAll(" ").strip(),
         captionOf(img));
   }
 

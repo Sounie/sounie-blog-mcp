@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Element;
@@ -19,6 +20,10 @@ public final class JsoupHtmlToText implements HtmlToText {
 
   /** Stands in for a {@code <br>} until whitespace has been collapsed. */
   private static final char LINE_BREAK_MARK = (char) 0x2028; // LINE SEPARATOR
+
+  private static final Pattern WHITESPACE = Pattern.compile("\\s+");
+  private static final Pattern LINE_BREAK = Pattern.compile(" ?" + LINE_BREAK_MARK + " ?");
+  private static final Pattern LEADING_NEWLINES = Pattern.compile("^\n+");
 
   @Override
   public String extract(String html) {
@@ -70,20 +75,19 @@ public final class JsoupHtmlToText implements HtmlToText {
     }
 
     private void addPreformatted(String text) {
-      String kept = text.replace(NO_BREAK_SPACE, ' ').stripTrailing().replaceFirst("^\n+", "");
+      String kept =
+          LEADING_NEWLINES
+              .matcher(text.replace(NO_BREAK_SPACE, ' ').stripTrailing())
+              .replaceFirst("");
       if (!kept.isBlank()) {
         blocks.add(kept);
       }
     }
 
     private void endBlock() {
-      String collapsed =
-          current
-              .toString()
-              .replace(NO_BREAK_SPACE, ' ')
-              .replaceAll("\\s+", " ")
-              .replaceAll(" ?" + LINE_BREAK_MARK + " ?", "\n")
-              .strip();
+      String spaced =
+          WHITESPACE.matcher(current.toString().replace(NO_BREAK_SPACE, ' ')).replaceAll(" ");
+      String collapsed = LINE_BREAK.matcher(spaced).replaceAll("\n").strip();
       current.setLength(0);
       if (!collapsed.isEmpty()) {
         blocks.add(collapsed);

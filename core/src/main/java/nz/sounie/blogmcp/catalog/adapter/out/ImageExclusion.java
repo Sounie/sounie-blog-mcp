@@ -12,10 +12,12 @@ enum ImageExclusion {
   /** Class {@code emoji} or {@code wp-smiley}. */
   EMOJI {
     private static final Set<String> EMOJI_CLASSES = Set.of("emoji", "wp-smiley");
+    private static final Pattern WHITESPACE = Pattern.compile("\\s+");
 
     @Override
     boolean excludes(ImageCandidate candidate) {
-      return Arrays.stream(candidate.classNames().split("\\s+")).anyMatch(EMOJI_CLASSES::contains);
+      return Arrays.stream(WHITESPACE.split(candidate.classNames()))
+          .anyMatch(EMOJI_CLASSES::contains);
     }
   },
   /**

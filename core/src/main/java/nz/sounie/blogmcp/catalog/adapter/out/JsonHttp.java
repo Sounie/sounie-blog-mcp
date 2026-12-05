@@ -35,7 +35,10 @@ import tools.jackson.databind.json.JsonMapper;
  */
 final class JsonHttp {
 
-  static final String USER_AGENT = "blog-mcp/0.1 (+https://github.com/Sounie/sounie-blog-mcp)";
+  /** The {@code gzip} token is what Google asks for before serving gzip (catalog.md 3.10). */
+  static final String USER_AGENT =
+      "blog-mcp/0.1 (+https://github.com/Sounie/sounie-blog-mcp) (gzip)";
+
   private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(5);
 
   /** A parsed JSON response with its headers. */
@@ -97,6 +100,7 @@ final class JsonHttp {
         .GET()
         .timeout(limits.attemptTimeout())
         .header("Accept", "application/json")
+        .header("Accept-Encoding", "gzip")
         .header("User-Agent", USER_AGENT)
         .build();
   }
