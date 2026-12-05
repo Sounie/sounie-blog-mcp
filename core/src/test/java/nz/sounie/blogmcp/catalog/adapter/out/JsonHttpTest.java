@@ -1,11 +1,14 @@
 package nz.sounie.blogmcp.catalog.adapter.out;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.containing;
+import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.okJson;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.time.Duration.ofSeconds;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -18,6 +21,8 @@ import java.net.URI;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
+import java.util.stream.Stream;
 import nz.sounie.blogmcp.catalog.application.PostPresence;
 import nz.sounie.blogmcp.catalog.application.SyncStop;
 import nz.sounie.blogmcp.catalog.domain.sync.SourceUnavailable;
@@ -26,7 +31,11 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Bounded, retried, stop-aware requests (catalog.md 3.7) against real HTTP. Short limits keep the
@@ -39,9 +48,12 @@ class JsonHttpTest {
   private static final int SIZE_LIMIT = 1024;
   private static final String LISTING = "[{\"id\":1},{\"id\":2}]";
 
+  /** WireMock's own gzip is off, so each test serves exactly the coding it names (3.10). */
   @RegisterExtension
   static final WireMockExtension api =
-      WireMockExtension.newInstance().options(wireMockConfig().dynamicPort()).build();
+      WireMockExtension.newInstance()
+          .options(wireMockConfig().dynamicPort().gzipDisabled(true))
+          .build();
 
   private final RecordingPause pause = new RecordingPause();
 
@@ -383,6 +395,209 @@ class JsonHttpTest {
       assertThat(presence(() -> true)).isEqualTo(PostPresence.UNREACHABLE);
 
       assertThat(requests()).isZero();
+      assertThat(pause.pauses()).isEmpty();
+    }
+  }
+
+  /**
+   * Compressed responses (catalog.md 3.10) with real gzip bytes and an explicit {@code
+   * Content-Encoding}. The coding rules are tested in {@link ContentCodingTest}; these check the
+   * request, the wiring through {@code get} and {@code presence}, and the retry decision.
+   */
+  @Nested
+  class Compression {
+
+    private static ResponseDefinitionBuilder okWithCoding(String coding, byte[] body) {
+      return aResponse()
+          .withStatus(200)
+          .withHeader("Content-Type", "application/json")
+          .withHeader("Content-Encoding", coding)
+          .withBody(body);
+    }
+
+    private static ResponseDefinitionBuilder okGzip(byte[] body) {
+      return okWithCoding("gzip", body);
+    }
+
+    private PostPresence presence() {
+      return http(new HttpLimits(ATTEMPT_TIMEOUT, SIZE_LIMIT))
+          .presence(URI.create(api.baseUrl()), PATH, Map.of(), SyncStop.NEVER);
+    }
+
+    private static JsonNode parsed(String json) {
+      return JsonMapper.builder().build().readTree(json);
+    }
+
+    /** Letters that gzip can't shrink much, so their gzip is over the size limit as received. */
+    private static String incompressibleJsonOfLength(int bytes) {
+      Random random = new Random(42);
+      StringBuilder letters = new StringBuilder();
+      random.ints(bytes - 4, 'a', 'z' + 1).forEach(letter -> letters.append((char) letter));
+      return "[\"" + letters + "\"]";
+    }
+
+    @Test
+    @DisplayName("AC-CAT-60: a listing request offers gzip and says so in its User-Agent")
+    void a_listing_request_offers_gzip() {
+      serve(okJson(LISTING));
+
+      fetch();
+
+      api.verify(
+          getRequestedFor(urlPathEqualTo(PATH))
+              .withHeader("Accept-Encoding", equalTo("gzip"))
+              .withHeader("User-Agent", containing("gzip")));
+    }
+
+    @Test
+    @DisplayName("AC-CAT-60: a confirmation request offers gzip and says so in its User-Agent")
+    void a_confirmation_request_offers_gzip() {
+      serve(okJson("{\"id\":123}"));
+
+      presence();
+
+      api.verify(
+          getRequestedFor(urlPathEqualTo(PATH))
+              .withHeader("Accept-Encoding", equalTo("gzip"))
+              .withHeader("User-Agent", containing("gzip")));
+    }
+
+    @Test
+    @DisplayName("AC-CAT-61: a gzip body is parsed as the uncompressed document, after 1 request")
+    void a_gzip_body_is_decoded() {
+      serve(okGzip(GzipBytes.of(LISTING)));
+
+      JsonHttp.Response response = fetch();
+
+      assertThat(response.body()).isEqualTo(parsed(LISTING));
+      assertThat(requests()).isEqualTo(1);
+      assertThat(pause.pauses()).isEmpty();
+    }
+
+    /** Behaviour as before this change: pins that identity is still the default. */
+    @Test
+    @DisplayName("AC-CAT-62: a body with no Content-Encoding is parsed as received")
+    void a_body_without_a_coding_is_used_as_received() {
+      serve(okJson(LISTING));
+
+      JsonHttp.Response response = fetch();
+
+      assertThat(response.headers().firstValue("Content-Encoding")).isEmpty();
+      assertThat(response.body()).isEqualTo(parsed(LISTING));
+      assertThat(requests()).isEqualTo(1);
+    }
+
+    @ParameterizedTest(name = "Content-Encoding: {0}")
+    @ValueSource(strings = {"br", "deflate", "gzip, br"})
+    @DisplayName("AC-CAT-63: a 200 with an unsupported coding is unavailable after 1 request")
+    void an_unsupported_coding_is_not_retried(String coding) {
+      serveInTurn(okWithCoding(coding, LISTING.getBytes(UTF_8)), okJson(LISTING));
+
+      assertThatThrownBy(JsonHttpTest.this::fetch)
+          .isInstanceOf(SourceUnavailable.class)
+          .hasMessageContaining("Unsupported Content-Encoding '" + coding + "'")
+          .message()
+          .doesNotContain("after 3 attempts");
+
+      assertThat(requests()).isEqualTo(1);
+      assertThat(pause.pauses()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("AC-CAT-63: a confirmation answered 200 with an unsupported coding is UNCONFIRMED")
+    void an_unsupported_coding_on_a_confirmation_is_unconfirmed() {
+      serveInTurn(okWithCoding("br", "{\"id\":123}".getBytes(UTF_8)), okJson("{\"id\":123}"));
+
+      assertThat(presence()).isEqualTo(PostPresence.UNCONFIRMED);
+
+      assertThat(requests()).isEqualTo(1);
+      assertThat(pause.pauses()).isEmpty();
+    }
+
+    /** Behaviour as before this change: only a 200 body is decoded. */
+    @Test
+    @DisplayName("AC-CAT-63: a 503 with an unsupported coding is still retried")
+    void a_server_error_with_an_unsupported_coding_is_retried() {
+      serveInTurn(
+          aResponse().withStatus(503).withHeader("Content-Encoding", "br").withBody("busy"),
+          okJson(LISTING));
+
+      JsonHttp.Response response = fetch();
+
+      assertThat(response.body()).isEqualTo(parsed(LISTING));
+      assertThat(requests()).isEqualTo(2);
+      assertThat(pause.pauses()).containsExactly(ofSeconds(1));
+    }
+
+    @Test
+    @DisplayName("AC-CAT-64: a small gzip body inflating past the limit is too large, not retried")
+    void a_body_inflating_past_the_limit_is_too_large() {
+      byte[] received = GzipBytes.of(jsonOfLength(SIZE_LIMIT + 1));
+      assertThat(received.length).as("well under the limit as received").isLessThan(SIZE_LIMIT);
+      serveInTurn(okGzip(received), okJson(LISTING));
+
+      assertThatThrownBy(JsonHttpTest.this::fetch)
+          .isInstanceOf(SourceUnavailable.class)
+          .hasMessageContaining("larger than " + SIZE_LIMIT + " bytes");
+
+      assertThat(requests()).isEqualTo(1);
+      assertThat(pause.pauses()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("AC-CAT-64: a gzip body inflating to exactly the limit is returned")
+    void a_body_inflating_to_exactly_the_limit_is_returned() {
+      serve(okGzip(GzipBytes.of(jsonOfLength(SIZE_LIMIT))));
+
+      JsonHttp.Response response = fetch();
+
+      assertThat(response.body().get(0).stringValue()).hasSize(SIZE_LIMIT - 4);
+    }
+
+    /** Behaviour as before this change (AC-CAT-47): the received bytes are still capped. */
+    @Test
+    @DisplayName("AC-CAT-64: a gzip body over the limit as received is still cut off")
+    void a_gzip_body_over_the_limit_as_received_is_cut_off() {
+      byte[] received = GzipBytes.of(incompressibleJsonOfLength(4 * SIZE_LIMIT));
+      assertThat(received.length).as("over the limit as received").isGreaterThan(SIZE_LIMIT);
+      serveInTurn(okGzip(received), okJson(LISTING));
+
+      assertThatThrownBy(JsonHttpTest.this::fetch)
+          .isInstanceOf(SourceUnavailable.class)
+          .hasMessageContaining("larger than " + SIZE_LIMIT + " bytes");
+
+      assertThat(requests()).isEqualTo(1);
+      assertThat(pause.pauses()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("AC-CAT-64: a confirmation whose gzip body inflates past the limit is UNCONFIRMED")
+    void a_confirmation_inflating_past_the_limit_is_unconfirmed() {
+      serve(okGzip(GzipBytes.of(jsonOfLength(SIZE_LIMIT + 1))));
+
+      assertThat(presence()).isEqualTo(PostPresence.UNCONFIRMED);
+
+      assertThat(requests()).isEqualTo(1);
+    }
+
+    static Stream<Arguments> corruptBodies() {
+      return Stream.of(
+          Arguments.of("plain JSON bytes", LISTING.getBytes(UTF_8)),
+          Arguments.of("truncated before its trailer", GzipBytes.truncated(LISTING)),
+          Arguments.of("empty", new byte[0]));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("corruptBodies")
+    @DisplayName("AC-CAT-65: a corrupt gzip body is unavailable after 1 request, naming the URI")
+    void a_corrupt_gzip_body_is_not_retried(String description, byte[] body) {
+      serveInTurn(okGzip(body), okJson(LISTING));
+
+      assertThatThrownBy(JsonHttpTest.this::fetch)
+          .isInstanceOf(SourceUnavailable.class)
+          .hasMessageContaining("Corrupt gzip body from " + api.baseUrl() + PATH);
+
+      assertThat(requests()).isEqualTo(1);
       assertThat(pause.pauses()).isEmpty();
     }
   }
