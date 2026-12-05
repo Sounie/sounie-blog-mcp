@@ -79,3 +79,40 @@ Owner rulings, 2026-12-04 (catalog.md Q14 to Q18):
   still advances incrementally across runs.
 - `docs/reference/lifecycle.md` sections 5.1, 5.2, 6, 9 and 10 change in the same PR (wording drafted in catalog.md 3.7).
 - Image fetching (`HttpImageSource`) is unchanged.
+
+## Amendment 1 (2026-12-05): compressed responses
+
+Status: Accepted (2026-12-05, by the owner; branch `feature/gzip-sync-json`; catalog.md 3.10, AC-CAT-60 to
+AC-CAT-66, Q24). The owner confirmed with a live check that Blogger serves gzip; WordPress is unconfirmed, and the design
+works either way.
+
+**Context.** Listing pages are the largest responses the job reads (a WordPress page of 100 posts with content is a few
+MiB). JSON compresses well. The JDK `HttpClient` neither asks for nor decodes compression on its own. Decision 1's size
+bound was written for uncompressed bodies only; once a body can be compressed, a small received body can inflate to far
+more than 16 MiB.
+
+**Decision.**
+1. `JsonHttp` sends `Accept-Encoding: gzip` and a `User-Agent` containing `gzip` on every sync request (listings, tag
+   lookups and withdrawal confirmations), from its one request builder. Google documents the `gzip` User-Agent token as
+   needed for gzip on the Blogger v3 API; it is harmless for the legacy feed.
+2. A 200 body is decoded by a strategy chosen once from its `Content-Encoding` header: `ContentCoding` (sealed:
+   `Identity`, `Gzip`, `Unsupported`). No header is identity. Any coding other than gzip is a permanent failure.
+3. **Decision 1's size bound applies twice.** `CappedBody` still caps the received bytes at 16 MiB. Inflating is bounded
+   at the same 16 MiB (at most limit + 1 decoded bytes are read), and a body that would inflate past it is the existing
+   "too large" permanent failure. A corrupt gzip body is a permanent failure. None of these is retried (decision 2).
+4. Image fetches don't send `Accept-Encoding` (images are already compressed).
+
+**Alternatives considered.**
+- **No compression** (status quo). Simplest, and still the outcome if the platforms don't gzip for us (Q24).
+- **Also offer `br`, `deflate` or `zstd`.** Rejected: the JDK has no brotli or zstd decoder, so this would need a new
+  dependency, and `deflate` is ambiguous in practice (zlib or raw). One coding is enough.
+- **A separate, larger limit for the decoded body.** Rejected: one number keeps the memory bound obvious (at most 16 MiB
+  received plus 16 MiB decoded per response), and 16 MiB of decoded JSON is the size the limit was chosen for.
+- **Treat an unsupported coding as identity**, or retry it. Rejected: the bytes can't be read as JSON, and the same server
+  will answer the same way at once.
+
+**Consequences.**
+- Fewer bytes on the wire for compressible listings: Blogger gzips (owner's live check); WordPress is unconfirmed.
+- Peak memory per response rises from 16 MiB to about 32 MiB. A gzip bomb costs at most 16 MiB of output.
+- A 200 confirmation with an unsupported coding or a corrupt body is `UNCONFIRMED` (post kept), like a body over the limit.
+- No change to the time bounds, the retry policy, the stop or `docs/reference/lifecycle.md`.

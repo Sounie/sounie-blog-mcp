@@ -7,6 +7,8 @@ The resilient sync HTTP additions (server robustness phase 3: section 3.7, AC-CA
 Q18, ADR 0015) were approved by the owner on 2026-12-04, with the rulings recorded in section 8.
 The short Blogger page additions (server robustness phase 4: sections 3.8 and 3.9, AC-CAT-51 to AC-CAT-59, Q19 to Q23,
 ADR 0016) were approved by the owner on 2026-12-04, with the rulings recorded in section 8 (Q19 to Q23).
+The compressed sync responses additions (section 3.10, AC-CAT-60 to AC-CAT-66, Q24, ADR 0015 amendment 1) were
+approved by the owner on 2026-12-05, with the rulings recorded in section 8 (Q24 and the decisions for 3.10).
 Package: `nz.sounie.blogmcp.catalog`
 Feature tag for acceptance criteria: `CAT`
 
@@ -70,9 +72,10 @@ It is **not** responsible for:
 | Confirmation pass | (phase 4) After a reconcile's listing is `COMPLETED` or `PARTIAL`, and its withdrawals aren't suppressed: confirm the unlisted posts in ascending post ID order (by source post ID, shorter first, then as text: numeric order for the platforms' IDs), **at most 25 per site per sync**, and withdraw each one confirmed `GONE`. The pass ends early at the first `UNREACHABLE` answer or a requested stop. Every unlisted post it didn't confirm `PRESENT` or `GONE` is kept and counted in one `UNLISTED_POSTS_NOT_CONFIRMED` warning. | `WithdrawalConfirmation` (`catalog.application`), `WithdrawalConfirmation.PER_SYNC` = 25 |
 | Request attempt | (server robustness phase 3) One HTTP `GET` to a blog platform and its **whole** response: connecting, any redirects, the headers and the entire body. It is bounded by the attempt timeout and the response size limit. A page fetch is one or more requests (WordPress: the posts listing plus one tag lookup per 100 tag IDs; Blogger: the feed), and each request has up to three attempts. | `JsonHttp` (`catalog.adapter.out`), outcome `AttemptOutcome` |
 | Attempt timeout | (phase 3) How long one request attempt may take, from sending to the last byte of the body: **10 s**. On expiry the exchange is cancelled and the attempt is a transient failure. | `HttpLimits.SYNC.attemptTimeout()` |
-| Response size limit | (phase 3) At most **16 MiB** of body per response. A larger body is cut off as soon as it passes the limit, never read in full, and the attempt is a permanent failure. | `HttpLimits.SYNC.maxBodyBytes()`, `CappedBody` |
+| Response size limit | (phase 3) At most **16 MiB** of body per response. A larger body is cut off as soon as it passes the limit, never read in full, and the attempt is a permanent failure. (3.10) The same limit applies twice to a compressed response: to the bytes received, and again to the decoded body, which is never inflated past the limit. | `HttpLimits.SYNC.maxBodyBytes()`, `CappedBody`, `ContentCoding` |
+| Content coding | (3.10) How a sync response's body is compressed, as its `Content-Encoding` header says. Sync requests offer only **gzip** (`Accept-Encoding: gzip`). **Identity**: no header (or a blank one, or `identity`), so the body is used as received. **Gzip**: `gzip` or `x-gzip` (ignoring case and surrounding spaces), so the body is inflated. Anything else, including `br`, `deflate` and a list of codings such as `gzip, br`, is **unsupported**: a permanent failure. Only a 200 response's body is decoded. | `ContentCoding` (sealed: `Identity`, `Gzip`, `Unsupported`; `catalog.adapter.out`, package-private) |
 | Transient failure | (phase 3) An attempt that may succeed if tried again: a transport failure (any `IOException` from the exchange, such as a refused or reset connection, an unknown host, a TLS failure, or the attempt timeout) or HTTP **5xx**. Nothing else is transient. | `AttemptOutcome.Transient`, `ResponseStatus.TRANSIENT` |
-| Permanent failure | (phase 3) An attempt that trying again at once won't fix: any status other than 200 that is not 5xx, including **408 and 429** (owner: retrying when rate limited is not sensible, given how time-sensitive processing is), or a body over the response size limit. It is never retried. Unreadable or wrongly shaped JSON in a 200 response is not retried either. | `AttemptOutcome.Permanent`, `ResponseStatus.PERMANENT` |
+| Permanent failure | (phase 3) An attempt that trying again at once won't fix: any status other than 200 that is not 5xx, including **408 and 429** (owner: retrying when rate limited is not sensible, given how time-sensitive processing is), or a body over the response size limit. (3.10) Also a 200 response with an unsupported content coding, a corrupt gzip body, or a body that inflates past the size limit. It is never retried. Unreadable or wrongly shaped JSON in a 200 response is not retried either. | `AttemptOutcome.Permanent`, `ResponseStatus.PERMANENT` |
 | Retry policy | (phase 3) At most **3 attempts** per request. After a transient failure it pauses, then tries again: **1 s**, then **2 s** (doubling, capped at 4 s). The first success or permanent failure ends it. When all three attempts fail transiently, the source is unavailable "after 3 attempts". **No pause and no attempt starts once the sync stop is requested**: the request then fails at once as unavailable ("not retried: stop requested"). Only `GET`s are ever sent, so every retry is idempotent. | `RetryPolicy.SYNC`, `AttemptOutcome.Stopped` |
 | Pause | (phase 3) The wait between two attempts. In production it sleeps; tests record it instead of waiting. | `Pause` (`catalog.adapter.out`, package-private) |
 | Page limit | (phase 3) At most **50 pages** per site per sync. If a source still has a next page after 50, the sync has **reached the page limit**: it ends `PARTIAL`, never `COMPLETED`, so a reconcile isn't marked done. (Phase 4) Unlisted posts are then withdrawn only if the confirmation pass confirms them gone. | `PageLimit.PER_SYNC`, `PageLimitReached` (a `SourceUnavailable`), both in `catalog.domain.sync` |
@@ -486,6 +489,54 @@ unchanged: neither depends on a listing.
 - **1, 3, 4, 6, 7:** no change. No thread, exit path or wait bound changes. A confirmation costs at most the attempt in
   flight after a stop, like a page fetch, which is within the job's 10 s shutdown bound.
 
+### 3.10 Compressed sync responses (ADR 0015 amendment 1; approved 2026-12-05)
+
+An adapter-only change. No aggregate, port, event, outcome or sync rule changes: a decoded body is mapped exactly as
+an uncompressed one was.
+
+**Change.** Every sync request (`JsonHttp.get` for listings and tag lookups, and `JsonHttp.presence` for withdrawal
+confirmations) sends `Accept-Encoding: gzip` and a `User-Agent` containing `gzip` (the existing `JsonHttp.USER_AGENT`
+gains a `(gzip)` token, e.g. `blog-mcp/0.1 (+https://github.com/Sounie/sounie-blog-mcp) (gzip)`). Google documents the
+`gzip` User-Agent token as needed for gzip on the Blogger v3 API; it is harmless for the legacy feed and for WordPress
+(owner, 2026-12-05). A 200 response's body is decoded according to its `Content-Encoding` header before it is read as
+UTF-8 JSON. The point is fewer bytes on the wire for the large listing pages. The owner confirmed with a live check that
+Blogger serves gzip; WordPress is unconfirmed (Q24). A platform that doesn't compress changes nothing: its responses
+arrive as identity.
+
+**Basis.** The JDK `HttpClient` doesn't decode a `Content-Encoding` itself, and it lets the caller set `Accept-Encoding`.
+We rely on its documented API only, and AC-CAT-60 and AC-CAT-61 check both against real HTTP (WireMock, real gzip bytes
+from `java.util.zip`).
+
+Each decision has one owning type, tested there; callers compose them without branching.
+
+| Decision | Owner | Rule |
+|---|---|---|
+| Which coding the response used | `ContentCoding.of(HttpHeaders)` (sealed interface `ContentCoding`: `Identity`, `Gzip`, `Unsupported(String coding)`; `catalog.adapter.out`, package-private) | Chosen **once** per response, from the `Content-Encoding` header, by a small lookup of known tokens (trimmed, ignoring case): absent, blank or `identity` → `Identity`; `gzip` or `x-gzip` → `Gzip`; anything else → `Unsupported` with the header's value. A list of codings (`gzip, br`) is `Unsupported`: we only offered gzip, so it isn't a valid answer. `ReceivedResponse` holds the chosen coding (from its headers, in `of` and in `cut`). |
+| How a 200 body becomes the attempt's outcome | Each `ContentCoding` variant: `AttemptOutcome decode(byte[] received, ReceivedResponse response)` | **`Identity`**: `Succeeded` with the bytes as UTF-8, as today. **`Gzip`**: inflate with `GZIPInputStream`, reading at most `maxBodyBytes + 1` decoded bytes (`readNBytes`). More than `maxBodyBytes` is `Permanent(response.tooLarge())`, the existing "larger than … bytes" outcome, so a small body that inflates hugely is never inflated in full. Exactly `maxBodyBytes` is kept. An `IOException` while inflating (bad header, corrupt data, truncated stream, bad checksum) is `Permanent("Corrupt gzip body from <uri>: <cause>")`. **`Unsupported`**: `Permanent("Unsupported Content-Encoding '<coding>' from <uri>")`. Every variant returns a result; nothing is thrown (ADR 0004 rule 6). |
+| Where decoding happens | `ResponseStatus.OK` (3.7) | `OK` reads the received body through the response's coding: a cut body is still `Permanent(tooLarge)` as today, otherwise `coding.decode(bytes, response)`. `GONE`, `TRANSIENT` and `PERMANENT` never read the body, so their outcome ignores the coding (a 503 with an unsupported coding is still `Transient`). `ReceivedResponse.text()` gives way to this. |
+| How many bytes are received | `CappedBody` (3.7, unchanged) | The received (still compressed) bytes stay capped at `maxBodyBytes`, cut off and never read in full past it (AC-CAT-47 unchanged). |
+| Whether to retry | `AttemptOutcome` (3.7, unchanged) | An unsupported coding, a corrupt gzip body and a body that inflates past the limit are all `Permanent`: one request, no pause. On a listing that is `SourceUnavailable` with the reason. On a confirmation (`presence()`) it is `UNCONFIRMED`, so the post is kept and counted in the warning, like a 200 body over the size limit today (AC-CAT-58). |
+
+`Accept-Encoding: gzip` and the `gzip` User-Agent are set in `JsonHttp`'s one request builder, so `get` and `presence`
+both send them with no flag.
+
+**Bounds.** Memory per response is at most 16 MiB received plus 16 MiB decoded (plus one byte), instead of 16 MiB. A
+gzip bomb costs at most the inflation of 16 MiB of output. The attempt timeout still bounds the exchange; inflating
+happens after the body is complete, in memory, and takes milliseconds at these sizes.
+
+**Out of scope.**
+- Image fetches (`search.adapter.out.HttpImageSource`) don't send `Accept-Encoding`: images are already compressed
+  (AC-CAT-66 pins this). Their handling of a response that is compressed anyway is unchanged.
+- `br`, `deflate` and `zstd` are not offered: one coding is enough, and the JDK has no brotli or zstd decoder.
+- No change to `docs/reference/lifecycle.md`: no thread, startup, stop or exit behaviour changes, and the bounds per
+  attempt are the same.
+
+**Tidy-up in the same PR (behaviour unchanged, no new ACs).** In `catalog.adapter.out`, `JsoupHtmlToText` (the
+whitespace `replaceAll("\\s+", " ")`, the line-break `replaceAll` and the `replaceFirst`), `ImageCandidate` and
+`ImageExclusion` (`split("\\s+")`) compile their regexes once, as `private static final Pattern` constants. This needs
+no new acceptance criteria: the existing tests of text extraction and image extraction (AC-CAT-6, AC-CAT-33 to
+AC-CAT-37) must stay green unchanged.
+
 ## 4. Domain events
 
 Domain events live in `catalog.domain`. They are raised by `Post` and **published only after the
@@ -530,6 +581,10 @@ the catalog. Delivery is in-process and at most once, so `search` will need a re
   `GET /wp-json/wp/v2/posts/<sourcePostId>?_fields=id`. 401, 403, 404 or 410 means `GONE`, 200 means `PRESENT`, and the
   body isn't read. Neither platform documents its answers for a deleted or unpublished post; our WireMock ACs fix how each
   answer is treated.
+- **Compression (3.10, both platforms):** every request sends `Accept-Encoding: gzip` and a `User-Agent` containing
+  `gzip` (Google documents that token as needed for gzip on the Blogger v3 API; harmless for the legacy feed), and a 200
+  body is decoded by its `Content-Encoding` (identity or gzip; anything else is a permanent failure). Blogger serves gzip
+  (owner's live check, 2026-12-05); WordPress is unconfirmed, and identity responses work unchanged (Q24).
 - **Post images (phase 2, both platforms):** image extraction reads only the content field (WordPress `content.rendered`, Blogger `content.$t`). Those fields hold only the post content, so navigation, headers and sidebars are excluded by construction. A Blogger `summary.$t` yields no images (3.6).
 
 ## 7. Acceptance criteria
@@ -938,6 +993,62 @@ Given the Blogger source, when `presenceOf(elegant, 371460637286630063, NEVER)` 
 And given the WordPress source, when `presenceOf(sounie-wp, 123, NEVER)` is called, then exactly one `GET /wp-json/wp/v2/posts/123` with `_fields=id` is made, with no tag lookup; a 404 gives `GONE`, a 401 (for example a draft or private post) gives `GONE`, and a 200 gives `PRESENT`.
 (The status mapping is tested once, in AC-CAT-58; these tests check only the request and its wiring.)
 
+### Compressed sync responses (3.10, ADR 0015 amendment 1)
+
+Adapter ACs run `JsonHttp` against WireMock with a recording `Pause`, `SyncStop.NEVER` and, where an AC says so, a small
+size limit, as in 3.7. Gzip bodies are real gzip bytes made with `java.util.zip.GZIPOutputStream`, served with an explicit
+`Content-Encoding` header. Each test must know which coding it receives: if WireMock compresses responses on its own when
+a request accepts gzip, the tests turn that off (Q24 note). Coding rules are unit tests of `ContentCoding`; the sources
+get one wiring test each. What the sync does with a `SourceUnavailable` is already covered (AC-CAT-18 to AC-CAT-20) and
+is not repeated.
+
+**AC-CAT-60: Sync requests offer gzip.** (adapter)
+Given any stubbed endpoint,
+When `JsonHttp.get` is called, and separately `JsonHttp.presence`,
+Then the request WireMock received carries `Accept-Encoding: gzip` and a `User-Agent` containing `gzip`.
+
+**AC-CAT-61: A gzip response is decoded and mapped as before.** (adapter, plus one wiring test per source)
+Given an endpoint that answers 200 with `Content-Encoding: gzip` and the gzip of a valid JSON document,
+When `JsonHttp.get` is called,
+Then the parsed JSON equals the uncompressed document, after 1 request and no pause.
+And given the gzip of a WordPress posts page (and of its tag lookup), `WordPressSource.fetch` returns the same entries, tags and next page as the uncompressed page gives.
+And given the gzip of a Blogger feed page, `BloggerSource.fetch` returns the same entries and next page as the uncompressed page gives.
+And (unit) `ContentCoding.of` gives `Gzip` for `gzip`, `GZIP`, ` gzip ` and `x-gzip`.
+
+**AC-CAT-62: A response with no content coding is used as received.** (adapter, plus unit)
+Given an endpoint that answers 200 with a valid JSON body and no `Content-Encoding` header,
+When `JsonHttp.get` is called,
+Then the parsed JSON equals the body, after 1 request (behaviour as before).
+And (unit) `ContentCoding.of` gives `Identity` for no header, a blank header and `identity`.
+
+**AC-CAT-63: An unsupported content coding is a permanent failure.** (adapter, plus unit)
+Given an endpoint that answers 200 with `Content-Encoding: br` (and, separately, `deflate` and `gzip, br`), followed by a 200 that must not be requested,
+When `JsonHttp.get` is called,
+Then exactly 1 request is made, no pause is recorded, and `SourceUnavailable` names the unsupported coding, without "after 3 attempts".
+And `JsonHttp.presence` for a 200 with `Content-Encoding: br` gives `UNCONFIRMED` after 1 request.
+And a 503 with `Content-Encoding: br` followed by a 200 with no coding is still retried: 2 requests, pauses [1 s], the second response is returned (only a 200 body is decoded).
+And (unit) `ContentCoding.of` gives `Unsupported` for `br`, `deflate`, `compress` and `gzip, br`.
+
+**AC-CAT-64: A body that inflates past the size limit is too large and not retried.** (adapter, size limit of 1,024 bytes)
+Given an endpoint that answers 200 with `Content-Encoding: gzip` and the gzip (well under 1,024 bytes) of a 1,025-byte valid JSON document,
+When `JsonHttp.get` is called,
+Then `SourceUnavailable` says the response is larger than the limit, exactly 1 request is made, and no pause is recorded.
+And the gzip of a document of exactly 1,024 bytes is returned (boundary).
+And the gzip of several megabytes of JSON whitespace is refused the same way without being inflated in full (the decoded bytes read are bounded by the limit plus one; unit on `ContentCoding.Gzip.decode`).
+And a gzip body whose **received** size is over 1,024 bytes is still cut off by `CappedBody` (AC-CAT-47 unchanged).
+And `JsonHttp.presence` for a 200 gzip body that inflates past the limit gives `UNCONFIRMED`.
+
+**AC-CAT-65: A corrupt gzip body is a permanent failure.** (adapter, plus unit on `ContentCoding.Gzip.decode`)
+Given an endpoint that answers 200 with `Content-Encoding: gzip` and a body that isn't gzip (plain JSON bytes), followed by a 200 that must not be requested,
+When `JsonHttp.get` is called,
+Then exactly 1 request is made, no pause is recorded, and `SourceUnavailable` says the gzip body from that URI is corrupt.
+And the same holds for a gzip body truncated before its trailer, and an empty body with `Content-Encoding: gzip`.
+
+**AC-CAT-66: Image fetches don't ask for compression.** (adapter, in `HttpImageSourceTest`, search context; one assertion)
+Given an image endpoint stubbed as in the existing image tests,
+When `HttpImageSource` fetches the image,
+Then the request WireMock received has no `Accept-Encoding` header.
+
 ## 8. Decisions and open questions
 
 - **Q1 (resolved 2026-10-01, owner): full Blogger text, option (a).** The owner will switch Blogger Settings, Site feed, "Allow blog feed" to *Full*. There is no scraping and no API v3. `BodyCompleteness` is kept: posts stored as `SUMMARY` before the switch upgrade to `FULL` through AC-CAT-14.
@@ -1040,4 +1151,17 @@ And given the WordPress source, when `presenceOf(sounie-wp, 123, NEVER)` is call
   - Above 25 unlisted posts per run, the same 25 are checked each time. Only a site past the page limit could hit this,
     and none is.
   All are constants, like phase 3's.
+- **Q24 (resolved 2026-12-05, owner): do the live platforms gzip for this client?** The owner confirmed with a live
+  check that the Blogger feed (`blog.elegant-solutions.london`) serves gzip. The WordPress REST API (`blog2.sounie.nz`) is
+  unconfirmed; the design works either way, because an identity response is unchanged. Also ruled: sync requests send a
+  `User-Agent` containing `gzip` from the same request builder (Google documents it as needed for gzip on the Blogger v3
+  API; harmless for the legacy feed), folded into AC-CAT-60. Note for the implementer, unverified here: WireMock may
+  compress responses on its own when a request accepts gzip (if so, the existing source tests would start receiving
+  gzip, and the AC-CAT-60 to AC-CAT-65 tests must turn it off to control the coding).
+- **Modeller decisions for compressed responses (3.10; approved by the owner as written, 2026-12-05):**
+  - `x-gzip` is treated as `gzip` (HTTP semantics ask recipients to); a blank header and `identity` are identity.
+  - A list of codings is unsupported, even when every member is known: we offered gzip alone.
+  - A 200 confirmation response with an unsupported coding or an undecodable body is `UNCONFIRMED` (kept, counted in the
+    warning), because decoding happens wherever a 200 body is turned into `Succeeded`. The post is kept either way.
+  - One limit (16 MiB) for both the received and the decoded body; no separate decoded limit.
 - **Q13 (note for phase 3, not a catalog question):** a tracking pixel without declared `width`/`height` cannot be detected without fetching it. Phase 3's `ImageSource` should drop decoded images smaller than 64 px on either side.
