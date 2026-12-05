@@ -20,7 +20,7 @@ public enum ImageRejection {
   /** A 4xx status other than 408 and 429, or a status that cannot be followed. */
   HTTP_STATUS("the server answered with an error status"),
   /**
-   * Over {@value ImageQuery#MAX_FILE_BYTES} bytes, or over {@link ImagePixels#MAX_PIXELS} pixels.
+   * Over {@value ImageQuery#MAX_FILE_BYTES} bytes, or over {@value ImagePixels#MAX_PIXELS} pixels.
    */
   TOO_LARGE(
       "it is larger than "
