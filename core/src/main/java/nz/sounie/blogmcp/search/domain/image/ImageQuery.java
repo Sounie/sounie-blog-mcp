@@ -41,10 +41,13 @@ public sealed interface ImageQuery {
    *
    * <p>The compact constructor checks the file at once (owner decision Q-IMG 13), so a bad path is
    * reported before any model is loaded.
-   *
-   * @throws InvalidImageQuery for the first rule the path breaks
    */
   record LocalImage(Path path) implements ImageQuery {
+    /**
+     * Checks the file at once.
+     *
+     * @throws InvalidImageQuery for the first rule the path breaks
+     */
     public LocalImage {
       Objects.requireNonNull(path, "path");
       QueryImageRules.checkLocal(path);
@@ -68,11 +71,14 @@ public sealed interface ImageQuery {
   /**
    * An absolute {@code https} URL (scheme in any case) with a host. It needs no extension, because
    * the content type decides, and it is not resolved when parsed.
-   *
-   * @throws InvalidImageQuery if the scheme is not https ({@code NOT_HTTPS}) or there is no host
-   *     ({@code MALFORMED_URL})
    */
   record RemoteImage(URI url) implements ImageQuery {
+    /**
+     * Checks the scheme and host.
+     *
+     * @throws InvalidImageQuery if the scheme is not https ({@code NOT_HTTPS}) or there is no host
+     *     ({@code MALFORMED_URL})
+     */
     public RemoteImage {
       Objects.requireNonNull(url, "url");
       QueryImageRules.checkRemote(url);

@@ -40,6 +40,7 @@ Run `git diff main...HEAD` and `git log main..HEAD --oneline`, and read the chan
 
 **Hygiene**
 - No weakened gates, ArchUnit rules or compiler flags. No unexplained dependencies, no commented-out code, no secrets.
+- Javadoc stays in step with the code (`-Xdoclint` checks references and HTML, not meaning). Flag a comment that restates a value or behaviour owned by another type: prefer `{@value}` or `{@link}` to a copied number or a type name in `{@code}`, or derive the text from the owning constant. Flag a comment the change made untrue, including `docs/` section citations such as "(catalog.md 3.10)" that no longer match.
 
 ## Output
 Return a list of findings. Each finding has: **severity** (BLOCKING / SUGGESTION), `file:line`, what's wrong, and a concrete fix. Mark something BLOCKING only for correctness bugs, invariant leaks, layering violations, missing AC coverage, weakened gates, unjustified complexity suppressions, or test doubles of third-party types. End with a verdict: `APPROVE` or `CHANGES REQUESTED`.

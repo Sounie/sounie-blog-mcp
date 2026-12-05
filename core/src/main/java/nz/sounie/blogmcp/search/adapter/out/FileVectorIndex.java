@@ -8,6 +8,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.stream.Stream;
+import nz.sounie.blogmcp.search.domain.embedding.PassageEmbedder;
 import nz.sounie.blogmcp.search.domain.index.IndexRecipe;
 import nz.sounie.blogmcp.search.domain.index.IndexedPost;
 import nz.sounie.blogmcp.search.domain.index.VectorIndex;
@@ -47,7 +48,7 @@ public final class FileVectorIndex implements VectorIndex {
   /**
    * Loads every compatible legacy index file under the index directory.
    *
-   * @param modelId the current model ID ({@code PassageEmbedder.modelId()}); written to each file
+   * @param modelId the current model ID ({@link PassageEmbedder#modelId()}); written to each file
    *     and compared on load
    * @param recipe the current index recipe, written to each file
    */

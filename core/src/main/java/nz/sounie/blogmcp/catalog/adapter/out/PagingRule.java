@@ -51,7 +51,7 @@ sealed interface PagingRule {
   /**
    * An empty page before the wrapped rule's end stalls the listing (catalog.md 3.8): for a
    * non-empty page it gives the wrapped rule's answer; an empty page the wrapped rule calls done
-   * ends the listing; an empty page for which it says more throws {@code SourceUnavailable}.
+   * ends the listing; an empty page for which it says more throws {@link SourceUnavailable}.
    * Blogger full listings.
    */
   record EmptyPageStalls(PagingRule rule) implements PagingRule {

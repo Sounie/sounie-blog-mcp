@@ -73,7 +73,7 @@ public final class Wiring {
    * between units (app.md 3.10), and hand every error a step throws to the escalation before
    * logging it (app.md 3.11).
    *
-   * @param escalation {@code ErrorSeverity.escalationTo(session)} in production
+   * @param escalation {@link ErrorSeverity#escalationTo} for the session, in production
    */
   public static Wiring assemble(
       Path dataDirectory,

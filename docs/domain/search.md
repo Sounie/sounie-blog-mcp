@@ -530,7 +530,10 @@ accepted so that problems surface earliest. The calls are on the JDK's `Files`, 
 so they are tested against real files in a temporary directory, not behind a port we would only
 fake. The byte cap is checked again at read time (above), because the file can change in between.
 The 10 MiB limit is one constant, `ImageQuery.MAX_FILE_BYTES`, and `HttpImageSource.MAX_BYTES`
-refers to it.
+refers to it. Likewise the redirect limit (3) and the minimum side (64 px) are `ImageLimits.MAX_REDIRECTS`
+and `ImageLimits.MIN_SIDE` in `search.domain.image`, which the adapters refer to. Every
+`ImageRejection.explanation()` that names a limit reads it from these constants, so a rule and its
+explanation cannot disagree; `ImageRejectionTest` still pins the exact texts.
 
 **Exposure.** A local image may be any readable image file on the machine. The tool returns only
 blog posts, scores and snippets (ADR 0011 decision 8), never anything read from the file. The one
