@@ -9,6 +9,7 @@ import java.util.stream.Stream;
 import nz.sounie.blogmcp.catalog.domain.post.CanonicalUrlNotOnSite;
 import nz.sounie.blogmcp.catalog.domain.post.Post;
 import nz.sounie.blogmcp.catalog.domain.post.PostId;
+import nz.sounie.blogmcp.catalog.domain.post.PostIdentityMismatch;
 import nz.sounie.blogmcp.catalog.domain.post.PostRepository;
 import nz.sounie.blogmcp.catalog.domain.post.PostSnapshot;
 import nz.sounie.blogmcp.catalog.domain.post.Revision;
@@ -192,7 +193,7 @@ final class SyncRun {
 
   /**
    * Publishes or revises. The domain enforces the site host: an off-host URL is bad source data and
-   * is skipped as malformed. {@code PostIdentityMismatch} is an adapter bug, so it propagates.
+   * is skipped as malformed. {@link PostIdentityMismatch} is an adapter bug, so it propagates.
    */
   private void apply(PostSnapshot snapshot) {
     try {

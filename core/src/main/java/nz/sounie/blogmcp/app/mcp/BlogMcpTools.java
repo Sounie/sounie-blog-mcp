@@ -12,6 +12,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
+import nz.sounie.blogmcp.app.ErrorSeverity;
 import nz.sounie.blogmcp.catalog.application.GetPost;
 import nz.sounie.blogmcp.search.application.FindPostsLikeImage;
 import nz.sounie.blogmcp.search.application.ImageSearch;
@@ -51,7 +52,7 @@ public final class BlogMcpTools {
   /**
    * The text-only tools, handing whatever a handler throws to the error escalation (app.md 3.11).
    *
-   * @param escalation {@code ErrorSeverity.escalationTo(session)} in production
+   * @param escalation {@link ErrorSeverity#escalationTo} for the session, in production
    */
   public BlogMcpTools(
       SearchPosts searchPosts,

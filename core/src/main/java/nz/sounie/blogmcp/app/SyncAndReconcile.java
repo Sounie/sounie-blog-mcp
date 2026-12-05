@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import nz.sounie.blogmcp.catalog.adapter.out.StorageHealth;
 import nz.sounie.blogmcp.catalog.application.SyncMode;
 import nz.sounie.blogmcp.catalog.application.SyncStop;
 
@@ -30,7 +31,7 @@ public final class SyncAndReconcile implements Runnable {
   /**
    * @param sync the sync step, given the mode ({@code SyncAllSites::run} in production)
    * @param reconcile the reconcile step ({@code ReconcileIndex::run} in production)
-   * @param firstRunMode {@code StorageHealth.startupSyncMode()}
+   * @param firstRunMode {@link StorageHealth#startupSyncMode()}
    */
   public SyncAndReconcile(
       Consumer<SyncMode> sync, Runnable reconcile, SyncMode firstRunMode, PrintStream errors) {
@@ -56,7 +57,7 @@ public final class SyncAndReconcile implements Runnable {
    * As above, handing every error a step throws to the error escalation before logging it (app.md
    * 3.11).
    *
-   * @param escalation {@code ErrorSeverity.escalationTo(session)} in production
+   * @param escalation {@link ErrorSeverity#escalationTo} for the session, in production
    */
   public SyncAndReconcile(
       Consumer<SyncMode> sync,

@@ -1,12 +1,13 @@
 package nz.sounie.blogmcp.search.application;
 
 import java.util.Objects;
+import nz.sounie.blogmcp.search.domain.embedding.EmbedderUnavailable;
 import nz.sounie.blogmcp.search.domain.image.ImageRejection;
 import nz.sounie.blogmcp.search.domain.query.SearchResults;
 
 /**
  * The outcome of finding posts like an image (search.md 3.8). An embedder failure is not an
- * outcome: it stays {@code EmbedderUnavailable}, as for text search.
+ * outcome: it stays {@link EmbedderUnavailable}, as for text search.
  */
 public sealed interface ImageSearch {
 

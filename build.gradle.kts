@@ -84,6 +84,12 @@ configure(javaProjects) {
         options.compilerArgs.addAll(listOf("-Xlint:all", "-Werror"))
     }
 
+    // Javadoc is checked as code: a broken {@link} or {@value}, or malformed HTML, fails the build.
+    // `missing` is off, so a comment is never required.
+    tasks.named<JavaCompile>("compileJava") {
+        options.compilerArgs.add("-Xdoclint:all,-missing")
+    }
+
     tasks.withType<Test>().configureEach {
         // ADR 0005: DJL extracts its native tokenizer library to ~/.djl.ai by default, which the
         // sandbox cannot write. DJL 0.36.0 reads DJL_CACHE_DIR as an environment variable or system

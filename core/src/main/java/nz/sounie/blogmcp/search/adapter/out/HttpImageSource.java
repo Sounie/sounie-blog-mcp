@@ -23,6 +23,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import javax.net.ssl.SSLContext;
 import nz.sounie.blogmcp.search.domain.image.ImageFetch;
+import nz.sounie.blogmcp.search.domain.image.ImageLimits;
 import nz.sounie.blogmcp.search.domain.image.ImageQuery;
 import nz.sounie.blogmcp.search.domain.image.ImageRejection;
 import nz.sounie.blogmcp.search.domain.image.ImageSource;
@@ -56,7 +57,7 @@ import nz.sounie.blogmcp.search.domain.image.ImageSource;
 public final class HttpImageSource implements ImageSource {
 
   static final int MAX_BYTES = ImageQuery.MAX_FILE_BYTES;
-  static final int MAX_REDIRECTS = 3;
+  static final int MAX_REDIRECTS = ImageLimits.MAX_REDIRECTS;
 
   private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(10);
   private static final Duration RESPONSE_TIMEOUT = Duration.ofSeconds(30);

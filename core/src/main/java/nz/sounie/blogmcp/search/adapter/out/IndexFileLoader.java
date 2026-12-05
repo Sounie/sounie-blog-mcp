@@ -6,13 +6,16 @@ import java.util.Optional;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
+import nz.sounie.blogmcp.search.domain.embedding.Embedding;
+import nz.sounie.blogmcp.search.domain.index.IndexedChunk;
+import nz.sounie.blogmcp.search.domain.index.IndexedPost;
 import nz.sounie.blogmcp.search.domain.post.PostId;
 import nz.sounie.blogmcp.shared.storage.StoredFiles;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Reads one index file ({@code IndexFile}, Jackson 3) through {@code IndexedPost.restore}, {@code
- * IndexedChunk} and {@code Embedding}, and decides model compatibility: the one place that compares
+ * Reads one index file ({@link IndexFile}, Jackson 3) through {@link IndexedPost#restore}, {@link
+ * IndexedChunk} and {@link Embedding}, and decides model compatibility: the one place that compares
  * the stored model ID with the current one.
  */
 final class IndexFileLoader {

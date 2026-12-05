@@ -14,6 +14,7 @@ import javax.imageio.stream.ImageInputStream;
 import javax.imageio.stream.MemoryCacheImageInputStream;
 import nz.sounie.blogmcp.search.domain.embedding.ImagePixels;
 import nz.sounie.blogmcp.search.domain.image.ImageFetch;
+import nz.sounie.blogmcp.search.domain.image.ImageLimits;
 import nz.sounie.blogmcp.search.domain.image.ImageRejection;
 
 /**
@@ -24,8 +25,7 @@ import nz.sounie.blogmcp.search.domain.image.ImageRejection;
  */
 final class ImageDecoding {
 
-  /** A decoded side under this many pixels is a tracking pixel or an icon, not content. */
-  static final int MIN_SIDE = 64;
+  static final int MIN_SIDE = ImageLimits.MIN_SIDE;
 
   private static final ImageFetch UNDECODABLE = new ImageFetch.Rejected(ImageRejection.UNDECODABLE);
 
