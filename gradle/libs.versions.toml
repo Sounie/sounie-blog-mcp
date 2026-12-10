@@ -13,7 +13,7 @@ wiremock = "3.13.2"
 pmd = "7.30.0"
 langchain4j-embeddings-bge-small-en-v15-q = "1.24.1-beta34"
 langchain4j = "1.24.1"
-djl = "0.40.0"
+djl = "0.41.0"
 # ADR 0010: the q8 EmbeddingGemma 2 graph needs 1.31+ (1.20, via LangChain4j, rejects it).
 onnxruntime = "1.32.0"
 mcp = "2.2.0"
