@@ -25,7 +25,7 @@ Feature tag for acceptance criteria: `APP`
 
 ## 1. Purpose
 
-This slice turns the two contexts into a program that the owner registers with `claude mcp add` (section 10). It:
+This slice turns the two contexts into a program that a user registers with `claude mcp add` (section 10). It:
 - exposes two **read-only MCP tools** over stdio: `search_posts` (search's `SearchPosts`) and `get_post` (catalog's `GetPost`) **(3b)**,
   plus `find_posts_like_image` (search's `FindPostsLikeImage`) when the provider can embed images **(ADR 0011 phase 4, 3.9)**;
 - **persists** the catalog (posts and checkpoints) and the vector index to files, so a restart neither re-syncs nor re-embeds everything **(3a)**;
