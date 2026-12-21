@@ -14,7 +14,7 @@ Feature tag for acceptance criteria: `CAT`
 
 ## 1. Purpose
 
-The catalog knows **which posts exist** on the owner's configured blogs and keeps an up-to-date
+The catalog knows **which posts exist** on the configured blogs (any number of WordPress and Blogger sites) and keeps an up-to-date
 **local copy** of each one (metadata plus plain-text body). It announces every change to a post's
 public content so that other contexts can react to it.
 
@@ -34,8 +34,8 @@ It is **not** responsible for:
 
 | Term | Meaning | Code name |
 |---|---|---|
-| Site | One blog the owner has configured. It has a site ID, a platform and a base URL. Sites come from configuration, and the catalog never creates them. | `Site` |
-| Site ID | Owner-chosen, stable, lower-case slug that identifies a site (`[a-z0-9-]{1,40}`, e.g. `sounie-wp`). It is part of every post ID, so renaming it re-identifies every post of that site. | `SiteId` |
+| Site | One configured blog, on any supported platform. It has a site ID, a platform and a base URL. Sites come from configuration, and the catalog never creates them. | `Site` |
+| Site ID | User-chosen, stable, lower-case slug that identifies a site (`[a-z0-9-]{1,40}`, e.g. `sounie-wp`). It is part of every post ID, so renaming it re-identifies every post of that site. | `SiteId` |
 | Platform | The blogging software behind a site: `WORDPRESS` or `BLOGGER`. In the sites configuration, platform names match case-insensitively (`wordpress`, `WordPress` and `WORDPRESS` are all accepted). | `Platform` |
 | Base URL | Absolute `https` URL of the site (scheme, host and optionally a path, but no query or fragment). Its host is the **site host**. | `Site.baseUrl()` |
 | Sites configuration | The validated set of all sites, plus the sync interval (slice 3b, owner decision 2026-10-03). It is valid only as a whole (see invariants). It is read from `sites.json`; the file keeps that name. | `SitesConfiguration` |
@@ -569,14 +569,17 @@ the catalog. Delivery is in-process and at most once, so `search` will need a re
 
 ## 6. Platform mapping notes (for the adapter implementers; facts supplied by the lead)
 
-- **WordPress** (`blog2.sounie.nz`): `GET /wp-json/wp/v2/posts?per_page=100&page=N&orderby=modified&order=asc[&modified_after=…]`. Pages come from `X-WP-TotalPages`. `date_gmt`/`modified_gmt` are zone-less and mean UTC. `content.protected=true` maps to `NotPublic`. Tag names come only from `/wp-json/wp/v2/tags`, resolving the post's `tags` IDs. The `categories` field is ignored, and `/wp/v2/categories` is never requested (owner decision, Q2). Completeness is always `FULL`.
+These apply to every site on a platform. The "Verified" facts were checked against the sites used in development
+(WordPress `blog2.sounie.nz`, Blogger `blog.elegant-solutions.london`), which also appear in the examples below.
+
+- **WordPress**: `GET /wp-json/wp/v2/posts?per_page=100&page=N&orderby=modified&order=asc[&modified_after=…]`. Pages come from `X-WP-TotalPages`. `date_gmt`/`modified_gmt` are zone-less and mean UTC. `content.protected=true` maps to `NotPublic`. Tag names come only from `/wp-json/wp/v2/tags`, resolving the post's `tags` IDs. The `categories` field is ignored, and `/wp/v2/categories` is never requested (owner decision, Q2). Completeness is always `FULL`.
   - `ChangeOrder` is `OLDEST_FIRST`. Verified: `orderby=modified&order=asc` returned all 20 posts in ascending `modified_gmt` order.
   - `modified_after` must carry an explicit UTC offset, e.g. `2026-09-20T05:00:00Z`. Verified: without a zone suffix, WordPress compares against the site's **local** time (the site is UTC+12). With `Z` or `+00:00`, it compares correctly as UTC.
   - *Optional adapter guidance, not a domain rule:* add `_fields=id,date_gmt,modified_gmt,link,status,type,title,content,tags` to shrink responses. Do the same with `_fields=id,name` on the tag lookup. If used, an adapter test must show that every field the mapping needs is still requested.
-- **Blogger** (`blog.elegant-solutions.london`): `GET /feeds/posts/default?alt=json&max-results=150&start-index=N[&updated-min=…&orderby=updated]`. `start-index` is 1-based and advances by the number of entries received. (Phase 4, 3.8) With a usable `openSearch$totalResults`, a **full listing** stops once the entries read reach the total; a short page doesn't stop it, and an empty page before the total is a stalled listing (`SourceUnavailable`). A **changes listing** (`updated-min`) also stops at a page of fewer than 150 entries or with no `entry` key, as before. Without a usable total, both stop at a short or empty page. The source post ID is the digits after `.post-`. Tags come from `category[].term`. `updated-min` is sent as RFC 3339 with an explicit offset.
+- **Blogger**: `GET /feeds/posts/default?alt=json&max-results=150&start-index=N[&updated-min=…&orderby=updated]`. `start-index` is 1-based and advances by the number of entries received. (Phase 4, 3.8) With a usable `openSearch$totalResults`, a **full listing** stops once the entries read reach the total; a short page doesn't stop it, and an empty page before the total is a stalled listing (`SourceUnavailable`). A **changes listing** (`updated-min`) also stops at a page of fewer than 150 entries or with no `entry` key, as before. Without a usable total, both stop at a short or empty page. The source post ID is the digits after `.post-`. Tags come from `category[].term`. `updated-min` is sent as RFC 3339 with an explicit offset.
   - Title: honour `title.type`. If it is `html` or `xhtml`, strip markup and decode entities. If it is `text` or missing, keep `title.$t` verbatim. All 209 real entries are `type: text` (AC-CAT-6).
   - `ChangeOrder` is `NEWEST_FIRST`. Verified: with `orderby=updated` the first of 150 entries was from 2026-04-13 and the last from 2010-01-19. So the Blogger checkpoint advances only after the final page of a complete sync (AC-CAT-4, AC-CAT-19).
-  - Body source (owner decision, Q1, option (a)): the owner switches the site feed to *Full*, so `/feeds/posts/default` carries `content.$t`, which goes through text extraction with completeness `FULL`. Until then, or whenever an entry has no `content`, the snapshot carries the `summary` with completeness `SUMMARY`. Such posts upgrade through AC-CAT-14. No page scraping and no Blogger API v3.
+  - Body source (owner decision, Q1, option (a)): whoever runs the blog sets its site feed to *Full*, so `/feeds/posts/default` carries `content.$t`, which goes through text extraction with completeness `FULL`. Until then, or whenever an entry has no `content`, the snapshot carries the `summary` with completeness `SUMMARY`. Such posts upgrade through AC-CAT-14. No page scraping and no Blogger API v3.
 - **Withdrawal confirmation (phase 4, 3.9):** Blogger `GET /feeds/posts/default/<sourcePostId>?alt=json`; WordPress
   `GET /wp-json/wp/v2/posts/<sourcePostId>?_fields=id`. 401, 403, 404 or 410 means `GONE`, 200 means `PRESENT`, and the
   body isn't read. Neither platform documents its answers for a deleted or unpublished post; our WireMock ACs fix how each

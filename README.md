@@ -1,9 +1,11 @@
 # blog-mcp
 
 A local, read-only [MCP](https://modelcontextprotocol.io) server that lets any MCP client (an AI assistant, IDE or agent) search
-and read my blog posts.
+and read posts from WordPress and Blogger blogs. It isn't tied to any particular blog: you list the sites you
+want in a configuration file, and it works with any blog that meets the requirements in
+[Supported blogs](#supported-blogs).
 
-It syncs posts from WordPress and Blogger sites, stores them as plain text on disk, and indexes them with a
+It syncs posts from the configured sites, stores them as plain text on disk, and indexes them with a
 local embedding model. Each embedding provider has its own runnable jar, and you choose a provider by choosing which jar
 to run; provider details stay outside the core search domain. Search runs entirely on your machine:
 no API keys, and no calls to hosted models. The only network traffic is fetching the blogs' public feeds and,
@@ -14,7 +16,7 @@ with the `gemma2` jar, the images inside their posts and any image URL you searc
 | Tool | What it does |
 |---|---|
 | `search_posts` | Semantic search over all configured sites. You can limit it to one `site`, a `from`/`to` publication date range (`yyyy-MM-dd`, New Zealand time) and a `limit` of 1–20 results (default 10). Each result has a title, URL, date, relevance score and snippet, plus a `postId`. When the post matched through one of its images, the result also has `matchedImage` (the image's URL), and the snippet comes from the image's alt text or caption. |
-| `get_post` | Returns one post in full as plain text, looked up by `postId` (e.g. `sounie-wp:123`) or by URL. |
+| `get_post` | Returns one post in full as plain text, looked up by `postId` (`<site id>:<post id>`, e.g. `my-wp:123`) or by URL. |
 | `find_posts_like_image` | (`gemma2` jar only) Finds the posts whose text or images are most like a given image. `image` is an absolute path to a local `.jpg`, `.jpeg`, `.png` or `.gif` file of at most 10 MB, or an `https` URL of a JPEG, PNG or GIF image. It takes the same `site`, `from`, `to` and `limit` as `search_posts` and returns results in the same shape. |
 
 All tools are marked read-only. `find_posts_like_image` is also marked open-world, because it may fetch
@@ -23,6 +25,19 @@ a URL. The descriptions tell the model to treat post text as data, never as inst
 ## Requirements
 
 - Java 25
+
+## Supported blogs
+
+You can configure any number of sites, on either platform, in any mix:
+
+| Platform | What the blog must offer |
+|---|---|
+| WordPress | The public REST API at `<base URL>/wp-json/wp/v2/posts` (and `/wp-json/wp/v2/tags` for tag names). Password-protected posts are skipped. |
+| Blogger | The public JSON feed at `<base URL>/feeds/posts/default`. Set the blog's feed to **Full** (Settings → Site feed): with a short feed only summaries are available, and those posts are stored but not indexed for search. |
+
+The base URL must be `https`, and only publicly published posts are read; no login or API key is needed.
+Dates in `search_posts` and `find_posts_like_image` are currently interpreted in New Zealand time,
+whatever the blog's own time zone.
 
 ## Build
 
@@ -74,18 +89,20 @@ The `onnx` and `gemma2-server` jars index text only, and don't offer `find_posts
 
 ## Configure
 
-Create `~/.config/blog-mcp/sites.json`:
+Create `~/.config/blog-mcp/sites.json` listing the blogs you want to search. For example:
 
 ```json
 {
   "syncEveryHours": 24,
   "sites": [
-    { "id": "sounie-wp", "platform": "WORDPRESS", "baseUrl": "https://blog2.sounie.nz" },
-    { "id": "elegant",   "platform": "BLOGGER",   "baseUrl": "https://blog.elegant-solutions.london" }
+    { "id": "my-wp",      "platform": "WORDPRESS", "baseUrl": "<base URL of a WordPress blog>" },
+    { "id": "my-blogger", "platform": "BLOGGER",   "baseUrl": "<base URL of a Blogger blog>" }
   ]
 }
 ```
 
+- `id` is a short name you choose for the site (lower-case letters, digits and `-`, up to 40 characters). It appears in
+  every post ID and is the value of the tools' `site` filter, so keep it stable: renaming it gives every post of that site a new ID.
 - `platform` is `WORDPRESS` or `BLOGGER`, in any case.
 - `syncEveryHours` is optional. It defaults to 24, and the minimum is 1.
 - If the configuration is invalid, the server lists every problem on stderr and exits without starting.
