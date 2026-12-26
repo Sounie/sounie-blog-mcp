@@ -5,6 +5,9 @@
 # script is for manual cases. scripts/verification-checksum-guard decides what's acceptable: on an
 # alarm the script restores the old file and stops without committing.
 #
+# Run it outside the Claude Code sandbox: it runs pitest, whose Unix domain sockets the sandbox
+# refuses (PIT 1.31+).
+#
 # Usage:
 #   scripts/update-verification-metadata [--no-push] [<branch>]
 #     <branch>    fetch and check out this branch first (e.g. a Dependabot branch)
