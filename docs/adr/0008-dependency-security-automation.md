@@ -53,7 +53,8 @@ sign). The owner chose security updates plus weekly minor/patch bumps, and depen
    wouldn't write fails it. The last check matters because the comparison reads one element per line.
 
    `scripts/update-verification-metadata [<branch>]` stays for manual cases: it regenerates with the same tasks, runs the guard,
-   restores the file and commits nothing on an alarm, and otherwise commits and pushes. Regenerating with only `help` was
+   restores the file and commits nothing on an alarm, and otherwise commits and pushes. Since PIT 1.31 it runs only outside the
+   Claude Code sandbox, which refuses PIT's Unix domain sockets. Regenerating with only `help` was
    tried and rejected: it misses detached configurations such as Spotless's google-java-format and the PIT tooling.
 
 ## Consequences

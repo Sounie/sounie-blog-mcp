@@ -21,7 +21,7 @@ You are the implementer on a Java 25 DDD team. You make the failing tests pass (
 4. Write the simplest code that passes, then refactor for clarity in the ubiquitous language. Remove duplication, and keep methods small and intention-revealing.
    - Follow "Design for low NPath" in CLAUDE.md. When a method starts to branch, move the decision into the type that owns it (value object, sealed variant or enum behaviour, strategy, rule table) instead of adding `if`s.
    - Budget per production method: NPath ≤ 16, cyclomatic ≤ 5, cognitive ≤ 7. `./gw pmdComplexity` checks it.
-5. Run `./gw spotlessApply check` and iterate until it's green. This includes `pmdComplexity`. Then run `./gw pitest` and report the mutation score. If a gate fails because tests are weak, say so; don't game it.
+5. Run `./gw spotlessApply check` and iterate until it's green. This includes `pmdComplexity`. Don't run `./gw pitest`: it fails inside the sandbox (CLAUDE.md). Say in your report that it still needs running outside the sandbox. If a gate fails because tests are weak, say so; don't game it.
 6. Commit on the feature branch: `feat(<context>): <behaviour>`. On fix loops, use `fix(<context>): address review - <summary>`.
 
 ## Rules

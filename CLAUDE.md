@@ -9,7 +9,7 @@ Modules (ADR 0010): `core` (the app) and one per embedding provider under `provi
 - `./gw :providers:gemma2-server:localServerTest` — opt-in tests that need LM Studio serving the Gemma2 model on localhost:1234.
 - `./gw check` — compile (`-Werror`, with Javadoc references checked by doclint, ADR 0017), Spotless, tests, ArchUnit, JaCoCo gate, PMD complexity budget, SpotBugs + FindSecBugs security scan (ADR 0008). Must be green before any handoff.
 - `./gw pmdComplexity` — just the complexity budget (ADR 0004): per production method NPath ≤ 16, cyclomatic ≤ 5, cognitive ≤ 7.
-- `./gw pitest` — mutation testing on `domain` packages (threshold 80%). Report: `build/reports/pitest/index.html`.
+- `./gw pitest` — mutation testing on `domain` packages (threshold 80%). Report: `build/reports/pitest/index.html`. Runs only outside the Claude Code sandbox: PIT 1.31+ talks to its minions over Unix domain sockets, which the sandbox refuses. Agents don't run it; the main session asks the user to run `! ./gw pitest`, and CI runs it.
 - `./gw spotlessApply` — format. Run before committing.
 
 ## Team and workflow
@@ -71,7 +71,7 @@ Suppressing a PMD rule is allowed only on the narrowest element, with `@Suppress
 - Gates: JaCoCo ≥ 90% line coverage on `domain` + `application`; PIT ≥ 80% mutation score on `domain`.
 
 ## Definition of done
-1. `./gw check pitest` is green, including zero PMD complexity violations. Any suppressions are justified and listed in the PR.
+1. `./gw check` is green, including zero PMD complexity violations, and `./gw pitest` is green when run outside the sandbox (by the user or CI). Any suppressions are justified and listed in the PR.
 2. Acceptance criteria from the domain model are each covered by at least one test.
 3. Glossary in `docs/domain/` is up to date; significant decisions have an ADR in `docs/adr/` (next number, `NNNN-kebab-title.md`).
 4. Reviewer has no blocking findings.
