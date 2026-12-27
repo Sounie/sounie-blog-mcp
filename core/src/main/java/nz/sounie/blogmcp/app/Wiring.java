@@ -254,9 +254,8 @@ public final class Wiring {
     void reconciled(ReconcileReport report) {
       report
           .failureReasons()
-          .forEach(
-              (postId, reason) ->
-                  errors.println("search: could not index " + postId.external() + ": " + reason));
+          .forEach((postId, reason) ->
+              errors.println("search: could not index " + postId.external() + ": " + reason));
     }
   }
 }

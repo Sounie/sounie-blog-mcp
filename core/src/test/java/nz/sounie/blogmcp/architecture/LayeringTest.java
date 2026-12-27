@@ -270,40 +270,31 @@ class LayeringTest {
     type.getMembers().stream()
         .filter(member -> member.getModifiers().contains(JavaModifier.PUBLIC))
         .filter(member -> !member.getModifiers().contains(JavaModifier.SYNTHETIC))
-        .forEach(
-            member ->
-                exposedTypes(member)
-                    .filter(exposed -> !isAccessible(exposed) && !exposed.equals(type))
-                    .distinct()
-                    .forEach(
-                        hidden -> {
-                          events.add(
-                              SimpleConditionEvent.violated(
-                                  member,
-                                  via
-                                      + member.getFullName()
-                                      + " exposes non-public type "
-                                      + hidden.getName()));
-                          if (visited.add(hidden)) {
-                            checkApi(
-                                hidden,
-                                via + "(via " + hidden.getSimpleName() + ") ",
-                                events,
-                                visited);
-                          }
-                        }));
+        .forEach(member ->
+            exposedTypes(member)
+                .filter(exposed -> !isAccessible(exposed) && !exposed.equals(type))
+                .distinct()
+                .forEach(hidden -> {
+                  events.add(
+                      SimpleConditionEvent.violated(
+                          member,
+                          via
+                              + member.getFullName()
+                              + " exposes non-public type "
+                              + hidden.getName()));
+                  if (visited.add(hidden)) {
+                    checkApi(
+                        hidden, via + "(via " + hidden.getSimpleName() + ") ", events, visited);
+                  }
+                }));
     thrownExceptions(type)
         .filter(exception -> !isAccessible(exception))
         .distinct()
-        .forEach(
-            hidden ->
-                events.add(
-                    SimpleConditionEvent.violated(
-                        type,
-                        via
-                            + type.getName()
-                            + " throws non-public exception "
-                            + hidden.getName())));
+        .forEach(hidden ->
+            events.add(
+                SimpleConditionEvent.violated(
+                    type,
+                    via + type.getName() + " throws non-public exception " + hidden.getName())));
   }
 
   private static Stream<JavaClass> exposedTypes(JavaMember member) {

@@ -18,14 +18,13 @@ final class SessionEnds {
     CompletableFuture<ExitTrigger> result = new CompletableFuture<>();
     Thread.ofPlatform()
         .daemon()
-        .start(
-            () -> {
-              try {
-                result.complete(session.await());
-              } catch (InterruptedException | RuntimeException e) {
-                result.completeExceptionally(e);
-              }
-            });
+        .start(() -> {
+          try {
+            result.complete(session.await());
+          } catch (InterruptedException | RuntimeException e) {
+            result.completeExceptionally(e);
+          }
+        });
     return result;
   }
 

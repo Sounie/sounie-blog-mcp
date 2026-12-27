@@ -139,19 +139,22 @@ class McpServerProcessTest {
           stdin,
           """
           {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18",\
-          "capabilities":{},"clientInfo":{"name":"ac-app-7","version":"1"}}}""");
+          "capabilities":{},"clientInfo":{"name":"ac-app-7","version":"1"}}}\
+          """);
       eventually(TIMEOUT, "initialize response", () -> responded(stdout, 1));
       send(stdin, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
       send(
           stdin,
           """
           {"jsonrpc":"2.0","id":2,"method":"tools/call",\
-          "params":{"name":"get_post","arguments":{"post":"sounie-wp:1"}}}""");
+          "params":{"name":"get_post","arguments":{"post":"sounie-wp:1"}}}\
+          """);
       send(
           stdin,
           """
           {"jsonrpc":"2.0","id":3,"method":"tools/call",\
-          "params":{"name":"search_posts","arguments":{"query":"   "}}}""");
+          "params":{"name":"search_posts","arguments":{"query":"   "}}}\
+          """);
       eventually(
           TIMEOUT, "tool call responses", () -> responded(stdout, 2) && responded(stdout, 3));
       eventually(

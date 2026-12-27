@@ -29,11 +29,10 @@ class ShutdownSequenceTest {
   private final StopRequest stop = new StopRequest();
   private final RecordingJobTimer timer =
       new RecordingJobTimer()
-          .onAwaitStopped(
-              bound -> {
-                steps.add("job awaited " + bound + ", stop requested: " + stop.stopRequested());
-                return JobStop.STOPPED;
-              });
+          .onAwaitStopped(bound -> {
+            steps.add("job awaited " + bound + ", stop requested: " + stop.stopRequested());
+            return JobStop.STOPPED;
+          });
   private final DrainingProvider provider = new DrainingProvider(steps);
   private Runnable closeServer = () -> steps.add("server closed");
 

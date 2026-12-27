@@ -111,10 +111,9 @@ class FindPostsLikeImageArgumentsTest {
   @Test
   @DisplayName("AC-APP-52: search_posts' query argument is not one of this tool's arguments")
   void rejects_unknown_argument_names() {
-    assertThatThrownBy(
-            () ->
-                FindPostsLikeImageArguments.read(
-                    Map.of("image", "https://images.example.com/swan.jpg", "query", "swans")))
+    assertThatThrownBy(() ->
+            FindPostsLikeImageArguments.read(
+                Map.of("image", "https://images.example.com/swan.jpg", "query", "swans")))
         .isInstanceOf(InvalidToolArgument.class)
         .hasMessageContaining("query");
   }

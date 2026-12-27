@@ -68,28 +68,26 @@ class AtomicFileTest {
 
     try (ExecutorService threads = Executors.newFixedThreadPool(2)) {
       Future<?> writer =
-          threads.submit(
-              () -> {
-                try {
-                  start.await();
-                  for (int i = 0; i < 1_000; i++) {
-                    AtomicFile.write(target, i % 2 == 0 ? CONTENT_B : CONTENT_A);
-                  }
-                } finally {
-                  writing.set(false);
-                }
-                return null;
-              });
+          threads.submit(() -> {
+            try {
+              start.await();
+              for (int i = 0; i < 1_000; i++) {
+                AtomicFile.write(target, i % 2 == 0 ? CONTENT_B : CONTENT_A);
+              }
+            } finally {
+              writing.set(false);
+            }
+            return null;
+          });
       Future<List<String>> reader =
-          threads.submit(
-              () -> {
-                List<String> problems = new ArrayList<>();
-                start.await();
-                do {
-                  problems.addAll(readProblem(target));
-                } while (writing.get());
-                return problems;
-              });
+          threads.submit(() -> {
+            List<String> problems = new ArrayList<>();
+            start.await();
+            do {
+              problems.addAll(readProblem(target));
+            } while (writing.get());
+            return problems;
+          });
       start.countDown();
 
       writer.get(2, TimeUnit.MINUTES);

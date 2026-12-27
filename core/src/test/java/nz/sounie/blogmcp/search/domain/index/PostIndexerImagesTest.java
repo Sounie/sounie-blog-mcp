@@ -148,13 +148,12 @@ class PostIndexerImagesTest {
       assertThat(embedder.imageCalls()).containsExactly(pixels(1), pixels(2));
       assertThat(embedder.passageCalls())
           .singleElement()
-          .satisfies(
-              passages ->
-                  assertThat(passages)
-                      .extracting(Passage::text)
-                      .singleElement()
-                      .asString()
-                      .startsWith("Swans\n"));
+          .satisfies(passages ->
+              assertThat(passages)
+                  .extracting(Passage::text)
+                  .singleElement()
+                  .asString()
+                  .startsWith("Swans\n"));
     }
 
     @Test

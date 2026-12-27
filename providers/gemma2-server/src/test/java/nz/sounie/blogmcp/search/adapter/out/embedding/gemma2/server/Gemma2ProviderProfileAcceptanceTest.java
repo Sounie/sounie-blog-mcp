@@ -77,14 +77,12 @@ class Gemma2ProviderProfileAcceptanceTest {
 
     assertThat(chunks).hasSizeGreaterThan(1);
     assertThat(passages)
-        .allSatisfy(
-            passage ->
-                assertThat(profile.tokenizer().countTokens(passage.text()))
-                    .isLessThanOrEqualTo(budget.preparedPassageTokens()));
-    assertThatThrownBy(
-            () ->
-                provider.preparePassage(
-                    "", new Passage("unbounded passage ".repeat(budget.preparedPassageTokens()))))
+        .allSatisfy(passage ->
+            assertThat(profile.tokenizer().countTokens(passage.text()))
+                .isLessThanOrEqualTo(budget.preparedPassageTokens()));
+    assertThatThrownBy(() ->
+            provider.preparePassage(
+                "", new Passage("unbounded passage ".repeat(budget.preparedPassageTokens()))))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessageContaining("exceeding the 4096-token budget");
   }

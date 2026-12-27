@@ -177,11 +177,10 @@ class WiringTest {
 
     assertThat(wordPress.requestsFor(SOUNIE_WP_ID))
         .first()
-        .satisfies(
-            request ->
-                assertThat(request.changedSince().isPresent())
-                    .as("incremental (changedSince present)")
-                    .isEqualTo(incremental));
+        .satisfies(request ->
+            assertThat(request.changedSince().isPresent())
+                .as("incremental (changedSince present)")
+                .isEqualTo(incremental));
   }
 
   @Test
@@ -247,11 +246,10 @@ class WiringTest {
             ranked ->
                 assertThat(ranked.results().matches())
                     .singleElement()
-                    .satisfies(
-                        match -> {
-                          assertThat(match.postId().external()).isEqualTo("sounie-wp:1");
-                          assertThat(match.matchedImage()).contains(URI.create(imageUrl));
-                        }));
+                    .satisfies(match -> {
+                      assertThat(match.postId().external()).isEqualTo("sounie-wp:1");
+                      assertThat(match.matchedImage()).contains(URI.create(imageUrl));
+                    }));
   }
 
   @ParameterizedTest
@@ -280,11 +278,10 @@ class WiringTest {
 
     assertThat(timer.requests())
         .singleElement()
-        .satisfies(
-            request -> {
-              assertThat(request.delay()).isEqualTo(Duration.ofHours(hours));
-              request.job().run();
-            });
+        .satisfies(request -> {
+          assertThat(request.delay()).isEqualTo(Duration.ofHours(hours));
+          request.job().run();
+        });
     assertThat(wordPress.requestsFor(SOUNIE_WP_ID)).as("the scheduled job syncs").isNotEmpty();
     assertThat(found(wiring, "records")).as("and reconciles").containsExactly("sounie-wp:1");
   }

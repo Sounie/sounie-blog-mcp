@@ -41,12 +41,11 @@ class ModelGateSearchPriorityTest {
 
   /** A gate call whose function blocks until {@link #releaseFirstCall}, then records its name. */
   private void blockingCall(String name) {
-    gate.call(
-        () -> {
-          firstCallInside.countDown();
-          awaitQuietly(releaseFirstCall);
-          return order.add(name);
-        });
+    gate.call(() -> {
+      firstCallInside.countDown();
+      awaitQuietly(releaseFirstCall);
+      return order.add(name);
+    });
   }
 
   /** A gate call whose function only records its name. */

@@ -22,10 +22,9 @@ class ToolFailuresTest {
   }
 
   private ToolOutcome failingWith(RuntimeException e) {
-    return failures.guard(
-        () -> {
-          throw e;
-        });
+    return failures.guard(() -> {
+      throw e;
+    });
   }
 
   @Test

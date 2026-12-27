@@ -31,11 +31,10 @@ public final class ToolArguments {
     arguments.keySet().stream()
         .filter(name -> !names.contains(name))
         .findFirst()
-        .ifPresent(
-            unknown -> {
-              throw new InvalidToolArgument(
-                  "Unknown argument `" + unknown + "`; expected one of " + new TreeSet<>(names));
-            });
+        .ifPresent(unknown -> {
+          throw new InvalidToolArgument(
+              "Unknown argument `" + unknown + "`; expected one of " + new TreeSet<>(names));
+        });
     // A copy that tolerates null values, which the SDK may decode from JSON null.
     return new ToolArguments(Collections.unmodifiableMap(new HashMap<>(arguments)));
   }

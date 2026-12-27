@@ -32,7 +32,8 @@ public final class FormatOnePostFile {
     String json =
         """
         {"format":1,"postId":"%s:%s","canonicalUrl":"%s","title":"Same","body":"Same body.",\
-        "completeness":"FULL","tags":["DDD"],"publishedAt":"%s","updatedAt":"%s"}"""
+        "completeness":"FULL","tags":["DDD"],"publishedAt":"%s","updatedAt":"%s"}\
+        """
             .formatted(siteId, sourcePostId, canonicalUrl, at, at);
     try {
       Files.createDirectories(file.getParent());

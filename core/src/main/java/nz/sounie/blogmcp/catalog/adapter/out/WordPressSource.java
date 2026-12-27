@@ -131,11 +131,10 @@ public final class WordPressSource implements BlogSource {
     IntStream.iterate(0, from -> from < all.size(), from -> from + PER_PAGE)
         .mapToObj(from -> all.subList(from, Math.min(from + PER_PAGE, all.size())))
         .flatMap(batch -> tagsNamed(base, batch, stop))
-        .forEach(
-            tag ->
-                names.put(
-                    tag.path("id").longValue(),
-                    htmlToText.decodeEntities(tag.path("name").stringValue())));
+        .forEach(tag ->
+            names.put(
+                tag.path("id").longValue(),
+                htmlToText.decodeEntities(tag.path("name").stringValue())));
     return names;
   }
 

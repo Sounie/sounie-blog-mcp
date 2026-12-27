@@ -170,15 +170,14 @@ final class ServerProcess {
     List<String> lines = new CopyOnWriteArrayList<>();
     Thread.ofPlatform()
         .daemon()
-        .start(
-            () -> {
-              try (BufferedReader in =
-                  new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))) {
-                in.lines().forEach(lines::add);
-              } catch (IOException | UncheckedIOException e) {
-                lines.add("<<read failed: " + e + ">>");
-              }
-            });
+        .start(() -> {
+          try (BufferedReader in =
+              new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))) {
+            in.lines().forEach(lines::add);
+          } catch (IOException | UncheckedIOException e) {
+            lines.add("<<read failed: " + e + ">>");
+          }
+        });
     return lines;
   }
 }

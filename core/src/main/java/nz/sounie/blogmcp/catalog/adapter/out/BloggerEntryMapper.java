@@ -56,10 +56,8 @@ final class BloggerEntryMapper {
   private SourceEntry dated(JsonNode entry, SourcePostId id, Instant updated) {
     return instant(entry, "published")
         .map(publishedAt -> linked(entry, id, publishedAt, updated))
-        .orElseGet(
-            () ->
-                malformed(
-                    Optional.of(id), "missing or invalid published time", Optional.of(updated)));
+        .orElseGet(() ->
+            malformed(Optional.of(id), "missing or invalid published time", Optional.of(updated)));
   }
 
   private SourceEntry linked(

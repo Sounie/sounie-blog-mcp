@@ -137,12 +137,11 @@ final class WordPressPostMapper {
     List<String> labels = new ArrayList<>();
     post.path("tags")
         .values()
-        .forEach(
-            tagId ->
-                tagName(tagId)
-                    .ifPresentOrElse(
-                        labels::add,
-                        () -> notes.add("unknown tag id " + tagId.asString() + " was dropped")));
+        .forEach(tagId ->
+            tagName(tagId)
+                .ifPresentOrElse(
+                    labels::add,
+                    () -> notes.add("unknown tag id " + tagId.asString() + " was dropped")));
     return Tag.setOf(labels);
   }
 

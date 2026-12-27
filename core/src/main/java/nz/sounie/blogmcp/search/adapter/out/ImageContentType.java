@@ -26,9 +26,8 @@ enum ImageContentType {
     return headers
         .firstValue("Content-Type")
         .map(ImageContentType::mediaTypeOf)
-        .flatMap(
-            declared ->
-                Stream.of(values()).filter(type -> type.mediaType.equals(declared)).findFirst());
+        .flatMap(declared ->
+            Stream.of(values()).filter(type -> type.mediaType.equals(declared)).findFirst());
   }
 
   private static String mediaTypeOf(String contentType) {

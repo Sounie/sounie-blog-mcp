@@ -15,10 +15,8 @@ class IndexedImageTest {
   @Test
   @DisplayName("Invariant 7: an indexed image has an https URL")
   void rejects_a_url_that_is_not_https() {
-    assertThatThrownBy(
-            () ->
-                new IndexedImage(
-                    0, URI.create("http://x.example/a.jpg"), "Swan", Vectors.axis(384, 1)))
+    assertThatThrownBy(() ->
+            new IndexedImage(0, URI.create("http://x.example/a.jpg"), "Swan", Vectors.axis(384, 1)))
         .isInstanceOf(InvalidIndexedPost.class);
   }
 
@@ -26,10 +24,9 @@ class IndexedImageTest {
   @ValueSource(strings = {"", "  "})
   @DisplayName("Invariant 7: an indexed image has a non-blank description")
   void rejects_a_blank_description(String description) {
-    assertThatThrownBy(
-            () ->
-                new IndexedImage(
-                    0, URI.create("https://x.example/a.jpg"), description, Vectors.axis(384, 1)))
+    assertThatThrownBy(() ->
+            new IndexedImage(
+                0, URI.create("https://x.example/a.jpg"), description, Vectors.axis(384, 1)))
         .isInstanceOf(InvalidIndexedPost.class);
   }
 }

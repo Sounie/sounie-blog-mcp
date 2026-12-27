@@ -37,23 +37,23 @@ final class Fixtures {
   /** A WordPress posts page of {@code count} minimal posts with IDs from {@code firstId}. */
   static String wordPressPosts(int firstId, int count) {
     return IntStream.range(firstId, firstId + count)
-        .mapToObj(
-            id ->
-                """
-                {"id":%d,"date_gmt":"2026-01-01T00:00:00","modified_gmt":"%s",\
-                "link":"https://blog2.sounie.nz/post-%d/","status":"publish","type":"post",\
-                "title":{"rendered":"Post %d"},\
-                "content":{"rendered":"<p>Body %d</p>","protected":false},\
-                "tags":[],"categories":[]}"""
-                    .formatted(
-                        id,
-                        Instant.parse("2026-02-01T00:00:00Z")
-                            .plusSeconds(id)
-                            .toString()
-                            .replace("Z", ""),
-                        id,
-                        id,
-                        id))
+        .mapToObj(id ->
+            """
+            {"id":%d,"date_gmt":"2026-01-01T00:00:00","modified_gmt":"%s",\
+            "link":"https://blog2.sounie.nz/post-%d/","status":"publish","type":"post",\
+            "title":{"rendered":"Post %d"},\
+            "content":{"rendered":"<p>Body %d</p>","protected":false},\
+            "tags":[],"categories":[]}\
+            """
+                .formatted(
+                    id,
+                    Instant.parse("2026-02-01T00:00:00Z")
+                        .plusSeconds(id)
+                        .toString()
+                        .replace("Z", ""),
+                    id,
+                    id,
+                    id))
         .collect(Collectors.joining(",", "[", "]"));
   }
 
@@ -74,39 +74,41 @@ final class Fixtures {
       String totalResultsMember, int startIndex, int firstNumber, int count) {
     String entries =
         IntStream.range(firstNumber, firstNumber + count)
-            .mapToObj(
-                n ->
-                    """
-                    {"id":{"$t":"tag:blogger.com,1999:blog-1481195935080195479.post-%d"},\
-                    "published":{"$t":"2020-01-01T00:00:00.000+00:00"},\
-                    "updated":{"$t":"%s"},\
-                    "title":{"type":"text","$t":"Post %d"},\
-                    "summary":{"type":"text","$t":"Summary %d"},\
-                    "link":[{"rel":"alternate","type":"text/html",\
-                    "href":"https://blog.elegant-solutions.london/2020/01/post-%d.html"}]}"""
-                        .formatted(
-                            9_000_000L + n,
-                            Instant.parse("2026-04-13T00:00:00Z").minusSeconds(n),
-                            n,
-                            n,
-                            n))
+            .mapToObj(n ->
+                """
+                {"id":{"$t":"tag:blogger.com,1999:blog-1481195935080195479.post-%d"},\
+                "published":{"$t":"2020-01-01T00:00:00.000+00:00"},\
+                "updated":{"$t":"%s"},\
+                "title":{"type":"text","$t":"Post %d"},\
+                "summary":{"type":"text","$t":"Summary %d"},\
+                "link":[{"rel":"alternate","type":"text/html",\
+                "href":"https://blog.elegant-solutions.london/2020/01/post-%d.html"}]}\
+                """
+                    .formatted(
+                        9_000_000L + n,
+                        Instant.parse("2026-04-13T00:00:00Z").minusSeconds(n),
+                        n,
+                        n,
+                        n))
             .collect(Collectors.joining(","));
     return """
-        {"version":"1.0","encoding":"UTF-8","feed":{\
-        %s\
-        "openSearch$startIndex":{"$t":"%d"},\
-        "openSearch$itemsPerPage":{"$t":"150"},\
-        "entry":[%s]}}"""
+    {"version":"1.0","encoding":"UTF-8","feed":{\
+    %s\
+    "openSearch$startIndex":{"$t":"%d"},\
+    "openSearch$itemsPerPage":{"$t":"150"},\
+    "entry":[%s]}}\
+    """
         .formatted(totalResultsMember, startIndex, entries);
   }
 
   /** A Blogger feed page with no {@code entry} key at all, reporting {@code totalResults}. */
   static String bloggerFeedWithoutEntries(int totalResults, int startIndex) {
     return """
-        {"version":"1.0","encoding":"UTF-8","feed":{\
-        "openSearch$totalResults":{"$t":"%d"},\
-        "openSearch$startIndex":{"$t":"%d"},\
-        "openSearch$itemsPerPage":{"$t":"150"}}}"""
+    {"version":"1.0","encoding":"UTF-8","feed":{\
+    "openSearch$totalResults":{"$t":"%d"},\
+    "openSearch$startIndex":{"$t":"%d"},\
+    "openSearch$itemsPerPage":{"$t":"150"}}}\
+    """
         .formatted(totalResults, startIndex);
   }
 

@@ -89,19 +89,17 @@ class ChunkingPolicyTest {
     assertThat(chunks).extracting(Chunk::index).containsExactlyElementsOf(indexes(chunks.size()));
     assertThat(chunks.getFirst().words()).startsWith("w1");
     assertThat(chunks.getLast().words()).endsWith("w" + wordCount);
-    chunks.forEach(
-        c -> {
-          assertThat(c.words()).hasSizeLessThanOrEqualTo(ChunkingPolicy.TARGET_WORDS);
-          assertThat(cost(c, tokens)).isLessThanOrEqualTo(ChunkingPolicy.BODY_TOKEN_BUDGET);
-        });
+    chunks.forEach(c -> {
+      assertThat(c.words()).hasSizeLessThanOrEqualTo(ChunkingPolicy.TARGET_WORDS);
+      assertThat(cost(c, tokens)).isLessThanOrEqualTo(ChunkingPolicy.BODY_TOKEN_BUDGET);
+    });
     IntStream.range(1, chunks.size())
-        .forEach(
-            i -> {
-              List<String> previous = chunks.get(i - 1).words();
-              List<String> current = chunks.get(i).words();
-              assertThat(new HashSet<>(previous)).doesNotContain(current.getLast());
-              assertThat(previous).contains(current.getFirst());
-            });
+        .forEach(i -> {
+          List<String> previous = chunks.get(i - 1).words();
+          List<String> current = chunks.get(i).words();
+          assertThat(new HashSet<>(previous)).doesNotContain(current.getLast());
+          assertThat(previous).contains(current.getFirst());
+        });
   }
 
   private static List<Integer> indexes(int n) {
@@ -131,10 +129,9 @@ class ChunkingPolicyTest {
     List<Chunk> chunks = policy.chunk(WordSequence.of(body), onePerCharacter);
 
     assertThat(chunks)
-        .allSatisfy(
-            c ->
-                assertThat(cost(c, onePerCharacter))
-                    .isLessThanOrEqualTo(ChunkingPolicy.BODY_TOKEN_BUDGET));
+        .allSatisfy(c ->
+            assertThat(cost(c, onePerCharacter))
+                .isLessThanOrEqualTo(ChunkingPolicy.BODY_TOKEN_BUDGET));
   }
 
   @Test

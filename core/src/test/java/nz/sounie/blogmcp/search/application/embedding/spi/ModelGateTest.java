@@ -45,15 +45,13 @@ class ModelGateTest {
   /** Starts a call on another thread that blocks inside the gate until released. */
   private Future<String> blockedInference() throws InterruptedException {
     Future<String> running =
-        threads.submit(
-            () ->
-                gate.call(
-                    () -> {
-                      inferenceStarted.countDown();
-                      awaitUninterruptibly(releaseInference);
-                      inferenceReturned.set(true);
-                      return "vector";
-                    }));
+        threads.submit(() ->
+            gate.call(() -> {
+              inferenceStarted.countDown();
+              awaitUninterruptibly(releaseInference);
+              inferenceReturned.set(true);
+              return "vector";
+            }));
     assertThat(inferenceStarted.await(GENEROUS.toSeconds(), TimeUnit.SECONDS))
         .as("the blocked call is inside the gate")
         .isTrue();
@@ -64,12 +62,11 @@ class ModelGateTest {
       Duration maxWait, AtomicReference<Thread> holder) {
     CountDownLatch assigned = new CountDownLatch(1);
     Future<EmbedderShutdown> result =
-        threads.submit(
-            () -> {
-              holder.set(Thread.currentThread());
-              assigned.countDown();
-              return gate.shutDown(maxWait);
-            });
+        threads.submit(() -> {
+          holder.set(Thread.currentThread());
+          assigned.countDown();
+          return gate.shutDown(maxWait);
+        });
     awaitUninterruptibly(assigned);
     return result;
   }
@@ -89,13 +86,11 @@ class ModelGateTest {
   /** Calls the gate on another thread, so a wrongly blocking gate fails the test, not hangs it. */
   private Throwable failureOfCallOnAnotherThread(AtomicBoolean ran) throws Exception {
     Future<String> call =
-        threads.submit(
-            () ->
-                gate.call(
-                    () -> {
-                      ran.set(true);
-                      return "should not run";
-                    }));
+        threads.submit(() ->
+            gate.call(() -> {
+              ran.set(true);
+              return "should not run";
+            }));
     try {
       call.get(GENEROUS.toSeconds(), TimeUnit.SECONDS);
       return null;
@@ -127,12 +122,10 @@ class ModelGateTest {
   void turns_a_failing_call_into_embedder_unavailable_naming_the_model() {
     IllegalStateException failure = new IllegalStateException("inference failed");
 
-    assertThatThrownBy(
-            () ->
-                gate.call(
-                    () -> {
-                      throw failure;
-                    }))
+    assertThatThrownBy(() ->
+            gate.call(() -> {
+              throw failure;
+            }))
         .isInstanceOf(EmbedderUnavailable.class)
         .hasMessageContaining(MODEL_ID)
         .hasCause(failure);
@@ -143,12 +136,10 @@ class ModelGateTest {
   void turns_a_linkage_error_into_embedder_unavailable() {
     UnsatisfiedLinkError missingNativeLibrary = new UnsatisfiedLinkError("no onnxruntime");
 
-    assertThatThrownBy(
-            () ->
-                gate.call(
-                    () -> {
-                      throw missingNativeLibrary;
-                    }))
+    assertThatThrownBy(() ->
+            gate.call(() -> {
+              throw missingNativeLibrary;
+            }))
         .isInstanceOf(EmbedderUnavailable.class)
         .hasMessageContaining(MODEL_ID)
         .hasCause(missingNativeLibrary);
@@ -157,12 +148,10 @@ class ModelGateTest {
   @Test
   @DisplayName("Model gate: a failed call leaves the gate free, so shutDown drains at once")
   void a_failed_call_does_not_hold_the_gate() {
-    assertThatThrownBy(
-            () ->
-                gate.call(
-                    () -> {
-                      throw new IllegalStateException("inference failed");
-                    }))
+    assertThatThrownBy(() ->
+            gate.call(() -> {
+              throw new IllegalStateException("inference failed");
+            }))
         .isInstanceOf(EmbedderUnavailable.class);
 
     long start = System.nanoTime();
@@ -178,13 +167,11 @@ class ModelGateTest {
     Future<String> first = blockedInference();
     CountDownLatch secondStarted = new CountDownLatch(1);
     Future<String> second =
-        threads.submit(
-            () ->
-                gate.call(
-                    () -> {
-                      secondStarted.countDown();
-                      return "second";
-                    }));
+        threads.submit(() ->
+            gate.call(() -> {
+              secondStarted.countDown();
+              return "second";
+            }));
 
     assertThat(secondStarted.await(NOT_YET_MILLIS, TimeUnit.MILLISECONDS))
         .as("the second call has not started while the first is running")
@@ -205,14 +192,13 @@ class ModelGateTest {
     CountDownLatch shutdownStarted = new CountDownLatch(1);
     AtomicReference<Boolean> returnedWhenDrained = new AtomicReference<>();
     Future<EmbedderShutdown> shutdown =
-        threads.submit(
-            () -> {
-              shutdownThread.set(Thread.currentThread());
-              shutdownStarted.countDown();
-              EmbedderShutdown outcome = gate.shutDown(GENEROUS);
-              returnedWhenDrained.set(inferenceReturned.get());
-              return outcome;
-            });
+        threads.submit(() -> {
+          shutdownThread.set(Thread.currentThread());
+          shutdownStarted.countDown();
+          EmbedderShutdown outcome = gate.shutDown(GENEROUS);
+          returnedWhenDrained.set(inferenceReturned.get());
+          return outcome;
+        });
 
     awaitUninterruptibly(shutdownStarted);
     awaitWaiting(shutdownThread.get());
@@ -300,13 +286,11 @@ class ModelGateTest {
     gate.shutDown(GENEROUS);
     AtomicBoolean ran = new AtomicBoolean();
 
-    assertThatThrownBy(
-            () ->
-                gate.call(
-                    () -> {
-                      ran.set(true);
-                      return "should not run";
-                    }))
+    assertThatThrownBy(() ->
+            gate.call(() -> {
+              ran.set(true);
+              return "should not run";
+            }))
         .isInstanceOf(EmbedderUnavailable.class);
     assertThat(ran).isFalse();
   }

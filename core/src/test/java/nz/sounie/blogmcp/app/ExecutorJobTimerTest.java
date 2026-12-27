@@ -166,12 +166,11 @@ class ExecutorJobTimerTest {
       assertThat(runStarted.await(5, TimeUnit.SECONDS)).as("the run started").isTrue();
       long before = System.nanoTime();
 
-      timer.runOnce(
-          () -> {
-            runHadReturnedWhenTaskStarted.set(runReturned.get());
-            taskThread.set(Thread.currentThread());
-            taskRan.countDown();
-          });
+      timer.runOnce(() -> {
+        runHadReturnedWhenTaskStarted.set(runReturned.get());
+        taskThread.set(Thread.currentThread());
+        taskRan.countDown();
+      });
 
       assertThat(System.nanoTime() - before)
           .as("runOnce returned at once")

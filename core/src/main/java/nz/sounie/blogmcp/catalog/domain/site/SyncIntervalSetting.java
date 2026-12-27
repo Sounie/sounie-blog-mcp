@@ -39,11 +39,9 @@ public sealed interface SyncIntervalSetting {
     public Optional<SitesConfigurationViolation> violation() {
       return Optional.of(hours)
           .filter(value -> value < 1)
-          .map(
-              value ->
-                  new SitesConfigurationViolation(
-                      Kind.INVALID_SYNC_INTERVAL,
-                      "syncEveryHours must be at least 1, got " + value));
+          .map(value ->
+              new SitesConfigurationViolation(
+                  Kind.INVALID_SYNC_INTERVAL, "syncEveryHours must be at least 1, got " + value));
     }
 
     @Override

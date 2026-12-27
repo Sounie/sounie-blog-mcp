@@ -134,17 +134,14 @@ class FileVectorIndexTest extends VectorIndexContract {
 
     assertThat(reopened.ids())
         .containsExactlyInAnyOrderElementsOf(entries.stream().map(IndexedPost::id).toList());
-    entries.forEach(
-        entry -> {
-          IndexedPost loaded = reopened.find(entry.id()).orElseThrow();
-          assertThat(loaded).usingRecursiveComparison().isEqualTo(entry);
-          IntStream.range(0, entry.chunks().size())
-              .forEach(
-                  i ->
-                      assertThat(TestEmbeddings.rawBits(loaded.chunks().get(i).embedding()))
-                          .containsExactly(
-                              TestEmbeddings.rawBits(entry.chunks().get(i).embedding())));
-        });
+    entries.forEach(entry -> {
+      IndexedPost loaded = reopened.find(entry.id()).orElseThrow();
+      assertThat(loaded).usingRecursiveComparison().isEqualTo(entry);
+      IntStream.range(0, entry.chunks().size())
+          .forEach(i ->
+              assertThat(TestEmbeddings.rawBits(loaded.chunks().get(i).embedding()))
+                  .containsExactly(TestEmbeddings.rawBits(entry.chunks().get(i).embedding())));
+    });
     assertThat(reopened.all()).hasSize(3);
     assertThat(errorLines()).isEmpty();
   }
@@ -183,10 +180,9 @@ class FileVectorIndexTest extends VectorIndexContract {
 
     assertThat(loaded).usingRecursiveComparison().isEqualTo(entry);
     IntStream.range(0, entry.images().size())
-        .forEach(
-            i ->
-                assertThat(TestEmbeddings.rawBits(loaded.images().get(i).embedding()))
-                    .containsExactly(TestEmbeddings.rawBits(entry.images().get(i).embedding())));
+        .forEach(i ->
+            assertThat(TestEmbeddings.rawBits(loaded.images().get(i).embedding()))
+                .containsExactly(TestEmbeddings.rawBits(entry.images().get(i).embedding())));
     ObjectNode json = (ObjectNode) IndexFileJson.JSON.readTree(fileOf(entry.id()));
     assertThat(json.get("format").intValue()).isEqualTo(2);
     assertThat(json.get("images").size()).isEqualTo(2);

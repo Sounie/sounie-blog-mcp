@@ -38,17 +38,16 @@ final class WithdrawalConfirmation {
     Optional<SyncWarning> warning() {
       return Optional.of(notConfirmed)
           .filter(count -> count > 0)
-          .map(
-              count ->
-                  new SyncWarning(
-                      SyncWarning.Kind.UNLISTED_POSTS_NOT_CONFIRMED,
-                      Optional.empty(),
-                      count
-                          + " unlisted post(s) kept without confirmation from the source; "
-                          + withdrawn
-                          + " withdrawn as gone, "
-                          + confirmedPresent
-                          + " confirmed present"));
+          .map(count ->
+              new SyncWarning(
+                  SyncWarning.Kind.UNLISTED_POSTS_NOT_CONFIRMED,
+                  Optional.empty(),
+                  count
+                      + " unlisted post(s) kept without confirmation from the source; "
+                      + withdrawn
+                      + " withdrawn as gone, "
+                      + confirmedPresent
+                      + " confirmed present"));
     }
   }
 

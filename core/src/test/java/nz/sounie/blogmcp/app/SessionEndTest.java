@@ -41,15 +41,13 @@ class SessionEndTest {
     CountDownLatch go = new CountDownLatch(1);
     List<Thread> reporters =
         reported.stream()
-            .map(
-                trigger ->
-                    Thread.ofPlatform()
-                        .daemon()
-                        .start(
-                            () -> {
-                              awaitQuietly(go);
-                              session.report(trigger);
-                            }))
+            .map(trigger ->
+                Thread.ofPlatform()
+                    .daemon()
+                    .start(() -> {
+                      awaitQuietly(go);
+                      session.report(trigger);
+                    }))
             .toList();
     List<CompletableFuture<ExitTrigger>> waiters =
         IntStream.range(0, 8).mapToObj(i -> SessionEnds.awaiting(session)).toList();

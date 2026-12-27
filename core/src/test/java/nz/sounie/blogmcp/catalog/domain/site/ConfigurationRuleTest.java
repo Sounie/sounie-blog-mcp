@@ -68,13 +68,10 @@ class ConfigurationRuleTest {
 
     assertThat(ConfigurationRule.UNIQUE_BASE_URLS.check(definitions))
         .singleElement()
-        .satisfies(
-            violation -> {
-              assertThat(violation.kind()).isEqualTo(DUPLICATE_BASE_URL);
-              assertThat(violation.detail())
-                  .contains("https://a.example/blog/")
-                  .doesNotContain(":-1");
-            });
+        .satisfies(violation -> {
+          assertThat(violation.kind()).isEqualTo(DUPLICATE_BASE_URL);
+          assertThat(violation.detail()).contains("https://a.example/blog/").doesNotContain(":-1");
+        });
   }
 
   @Test

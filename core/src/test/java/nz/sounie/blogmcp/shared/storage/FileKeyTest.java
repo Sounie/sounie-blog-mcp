@@ -55,12 +55,11 @@ class FileKeyTest {
   void a_key_never_escapes_its_directory() {
     Path directory = Path.of("data", "catalog", "posts", "sounie-wp");
 
-    AC_IDS.forEach(
-        id -> {
-          String key = FileKey.of(id).value();
-          assertThat(key).isNotIn(".", "..");
-          assertThat(directory.resolve(key + ".json").normalize().getParent()).isEqualTo(directory);
-        });
+    AC_IDS.forEach(id -> {
+      String key = FileKey.of(id).value();
+      assertThat(key).isNotIn(".", "..");
+      assertThat(directory.resolve(key + ".json").normalize().getParent()).isEqualTo(directory);
+    });
   }
 
   @ParameterizedTest

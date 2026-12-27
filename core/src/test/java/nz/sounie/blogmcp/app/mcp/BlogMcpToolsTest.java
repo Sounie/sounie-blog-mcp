@@ -345,13 +345,12 @@ class BlogMcpToolsTest {
     private CallToolResult search() {
       AtomicReference<CallToolResult> result = new AtomicReference<>();
       Throwable escaped =
-          catchThrowable(
-              () ->
-                  result.set(
-                      guardedTools
-                          .searchPosts()
-                          .callHandler()
-                          .apply(null, request("search_posts", Map.of("query", "gradle")))));
+          catchThrowable(() ->
+              result.set(
+                  guardedTools
+                      .searchPosts()
+                      .callHandler()
+                      .apply(null, request("search_posts", Map.of("query", "gradle")))));
       assertThat(escaped).as("what reached the SDK").isNull();
       return result.get();
     }
@@ -387,11 +386,10 @@ class BlogMcpToolsTest {
       assertThat(stderr()).contains("OutOfMemoryError: simulated").contains("\tat ");
       assertThat(escalated)
           .singleElement()
-          .satisfies(
-              e -> {
-                assertThat(e.error()).isSameAs(error);
-                assertThat(e.stderrAtThatMoment()).as("stderr when escalated").isEmpty();
-              });
+          .satisfies(e -> {
+            assertThat(e.error()).isSameAs(error);
+            assertThat(e.stderrAtThatMoment()).as("stderr when escalated").isEmpty();
+          });
     }
 
     @Test
@@ -517,11 +515,10 @@ class BlogMcpToolsTest {
                   "Absolute path to a local .jpg, .jpeg, .png or .gif file (at most 10 MB), or"
                       + " an https URL of a JPEG, PNG or GIF image."));
       List.of("site", "from", "to", "limit")
-          .forEach(
-              name ->
-                  assertThat(properties.get(name))
-                      .as("%s as in search_posts", name)
-                      .isEqualTo(searchProperties.get(name)));
+          .forEach(name ->
+              assertThat(properties.get(name))
+                  .as("%s as in search_posts", name)
+                  .isEqualTo(searchProperties.get(name)));
       assertThat(object(properties, "site").get("enum")).isEqualTo(List.of("sounie-wp", "elegant"));
       assertThat(tool.outputSchema()).isEqualTo(search.outputSchema());
     }

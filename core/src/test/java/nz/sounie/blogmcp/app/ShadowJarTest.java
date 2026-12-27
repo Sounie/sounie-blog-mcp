@@ -80,8 +80,8 @@ class ShadowJarTest {
     return Files.writeString(
         dir.resolve("sites.json"),
         """
-                        {"sites": [{"id": "sounie-wp", "platform": "WORDPRESS", "baseUrl": "https://localhost:1"}]}
-                        """);
+        {"sites": [{"id": "sounie-wp", "platform": "WORDPRESS", "baseUrl": "https://localhost:1"}]}
+        """);
   }
 
   private static final Site SITE =

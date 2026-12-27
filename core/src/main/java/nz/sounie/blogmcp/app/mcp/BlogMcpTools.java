@@ -125,9 +125,8 @@ public final class BlogMcpTools {
   public SyncToolSpecification searchPosts() {
     return SyncToolSpecification.builder()
         .tool(ToolDefinitions.searchPosts(mapper, sites))
-        .callHandler(
-            (exchange, request) ->
-                thenRequestRefresh(failures.guard(() -> search(request))).toResult(mapper))
+        .callHandler((exchange, request) ->
+            thenRequestRefresh(failures.guard(() -> search(request))).toResult(mapper))
         .build();
   }
 
@@ -141,10 +140,9 @@ public final class BlogMcpTools {
   private SyncToolSpecification findPostsLikeImage(FindPostsLikeImage useCase) {
     return SyncToolSpecification.builder()
         .tool(ToolDefinitions.findPostsLikeImage(mapper, sites))
-        .callHandler(
-            (exchange, request) ->
-                thenRequestRefresh(failures.guard(() -> findLikeImage(useCase, request)))
-                    .toResult(mapper))
+        .callHandler((exchange, request) ->
+            thenRequestRefresh(failures.guard(() -> findLikeImage(useCase, request)))
+                .toResult(mapper))
         .build();
   }
 

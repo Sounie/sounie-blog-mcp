@@ -100,10 +100,9 @@ public final class Gemma2OnnxEmbedder implements EmbeddingProvider {
   private static Embedding embedImage(ImagePixels pixels) {
     VisionInput input = preprocess(pixels);
     long[] inputIds = ImageInputIds.of(input.grid());
-    return GATE.call(
-        () ->
-            EmbeddingFactory.createGemma2Embedding(
-                Model.INSTANCE.embedImage(inputIds, Vision.INSTANCE.features(input))));
+    return GATE.call(() ->
+        EmbeddingFactory.createGemma2Embedding(
+            Model.INSTANCE.embedImage(inputIds, Vision.INSTANCE.features(input))));
   }
 
   /**
@@ -133,10 +132,9 @@ public final class Gemma2OnnxEmbedder implements EmbeddingProvider {
   }
 
   private static Embedding embed(String preparedText) {
-    return GATE.call(
-        () ->
-            EmbeddingFactory.createGemma2Embedding(
-                Model.INSTANCE.embed(Tokenizer.INSTANCE.modelInputIds(preparedText))));
+    return GATE.call(() ->
+        EmbeddingFactory.createGemma2Embedding(
+            Model.INSTANCE.embed(Tokenizer.INSTANCE.modelInputIds(preparedText))));
   }
 
   /** Never loads the model: the gate only refuses new calls and waits for the running one. */
