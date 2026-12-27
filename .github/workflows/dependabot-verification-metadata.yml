@@ -30,8 +30,8 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-      # v5, not v6: v6 requires accepting Gradle's Terms of Use (see ci.yml).
-      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
+      # Default cache provider: accepts Gradle's Terms of Use (ADR 0018, see ci.yml).
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
       - name: Keep the current metadata
         run: cp gradle/verification-metadata.xml "$RUNNER_TEMP/old.xml"
       # The same tasks as scripts/update-verification-metadata, so every configuration is resolved.

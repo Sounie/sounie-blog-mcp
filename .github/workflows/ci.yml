@@ -19,9 +19,9 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
-      # v6 requires accepting Gradle's Terms of Use for its closed-source caching component;
-      # staying on v5 until the owner decides.
-      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
+      # The default (enhanced) cache provider is Gradle's closed-source gradle-actions-caching
+      # component; using it accepts Gradle's Terms of Use (ADR 0018).
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
       - name: Check (tests, ArchUnit, coverage, formatting)
         run: ./gradlew check pitest jarTest
       - name: Upload reports
