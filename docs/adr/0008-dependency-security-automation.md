@@ -14,10 +14,11 @@ sign). The owner chose security updates plus weekly minor/patch bumps, and depen
 
 ## Decision
 1. **Detection.**
-   - **Dependency graph:** `.github/workflows/dependency-submission.yml` runs `gradle/actions/dependency-submission@v5` on push
+   - **Dependency graph:** `.github/workflows/dependency-submission.yml` runs `gradle/actions/dependency-submission@v6` on push
      to `main` (and by hand), with `contents: write` only. Dependabot can't resolve Gradle's transitive dependencies itself;
-     the submitted graph makes its alerts cover libraries such as ONNX Runtime, DJL and Netty. v5, not v6, for the same Terms
-     of Use reason as `ci.yml`.
+     the submitted graph makes its alerts cover libraries such as ONNX Runtime, DJL and Netty. v6 with its default cache
+     provider, which accepts Gradle's Terms of Use (ADR 0018). The action turns dependency verification off for its own
+     Gradle run, so that job verifies no artifacts.
    - **Code scanning:** SpotBugs with the FindSecBugs plugin runs as `spotbugsMain` inside `./gw check`, so locally and in CI.
      It scans production classes only (`spotbugsTest` is disabled), reports only the `SECURITY` category
      (`config/spotbugs/security-include.xml`) and fails the build on any finding; the HTML report is

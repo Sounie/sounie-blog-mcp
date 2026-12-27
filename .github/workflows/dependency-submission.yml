@@ -22,6 +22,6 @@ jobs:
           distribution: temurin
           java-version: '25'
       # Submits the resolved Gradle graph so Dependabot alerts cover transitive dependencies (ADR 0008).
-      # v5, not v6: v6 requires accepting Gradle's Terms of Use (see ci.yml).
+      # Default cache provider: accepts Gradle's Terms of Use (ADR 0018, see ci.yml).
       # May fail on Gradle 9.8.0: https://github.com/gradle/actions/issues/1088
-      - uses: gradle/actions/dependency-submission@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
+      - uses: gradle/actions/dependency-submission@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
