@@ -19,7 +19,7 @@ Give `domain-modeler` the feature request. If the modeller raises a question abo
 Give `test-engineer` the approved model file path and the AC IDs. Check its report: every AC is mapped to a test, and the tests fail for the right reason. If a test passes before implementation, send it back.
 
 ## 3. Green (`java-implementer`)
-Give `java-implementer` the model, the failing test list, and `CLAUDE.md`. Expect `./gw check` to be green, including zero `pmdComplexity` violations, plus the JaCoCo and PIT numbers and any justified suppressions. If the implementer says a test is wrong, take it to `test-engineer`. If they still disagree, ask the user.
+Give `java-implementer` the model, the failing test list, and `CLAUDE.md`. Expect `./gw check` to be green, including zero `pmdComplexity` violations, plus the JaCoCo numbers and any justified suppressions. If the implementer says a test is wrong, take it to `test-engineer`. If they still disagree, ask the user.
 
 ## 4. Review (`code-reviewer`)
 Run `code-reviewer`.
@@ -27,7 +27,7 @@ Run `code-reviewer`.
 - `CHANGES REQUESTED` → send only the BLOCKING findings to `java-implementer` (or to `test-engineer` for test findings), then review again.
 - **At most 2 fix loops.** If it still isn't approved, stop and report the remaining findings to the user, with your recommendation.
 
-Run `./gw check pitest` yourself once to confirm the final state.
+Run `./gw check` yourself once to confirm the final state. Then ask the user to run `! ./gw pitest`, since it can't run inside the sandbox (CLAUDE.md), and put the mutation score in the PR. If it falls below 80%, send the surviving mutants to `test-engineer` before step 5.
 
 ## 5. Pull request
 Don't use the `gh` CLI; it can't verify TLS inside the sandbox. Use the project scripts, which read `GH_TOKEN` without storing it.
