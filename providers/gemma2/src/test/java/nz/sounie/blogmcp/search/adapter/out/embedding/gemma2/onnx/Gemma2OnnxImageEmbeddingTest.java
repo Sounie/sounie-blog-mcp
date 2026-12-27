@@ -83,9 +83,8 @@ class Gemma2OnnxImageEmbeddingTest {
     // AC-SRCH-62: the lowest goes into ADR 0011's Parity row "Image embeddings, Java vs official".
     System.out.println("Image embeddings, Java vs official: " + cosines);
     assertThat(cosines)
-        .allSatisfy(
-            (file, cosine) ->
-                assertThat(cosine).as(file).isGreaterThanOrEqualTo(IMAGE_COSINE_THRESHOLD));
+        .allSatisfy((file, cosine) ->
+            assertThat(cosine).as(file).isGreaterThanOrEqualTo(IMAGE_COSINE_THRESHOLD));
   }
 
   @Test

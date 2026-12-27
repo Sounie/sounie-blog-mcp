@@ -173,11 +173,10 @@ class SyncAndReconcileTest {
         .contains("x/Y");
     assertThat(escalated)
         .singleElement()
-        .satisfies(
-            e -> {
-              assertThat(e.error()).isSameAs(error);
-              assertThat(e.stderrAtThatMoment()).as("stderr when escalated").isEmpty();
-            });
+        .satisfies(e -> {
+          assertThat(e.error()).isSameAs(error);
+          assertThat(e.stderrAtThatMoment()).as("stderr when escalated").isEmpty();
+        });
   }
 
   @Test

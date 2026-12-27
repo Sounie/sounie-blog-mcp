@@ -15,10 +15,9 @@ public record Site(SiteId id, Platform platform, URI baseUrl) {
     Objects.requireNonNull(platform, "platform");
     Objects.requireNonNull(baseUrl, "base URL");
     baseUrlProblem(baseUrl)
-        .ifPresent(
-            problem -> {
-              throw new IllegalArgumentException(problem + ": " + baseUrl);
-            });
+        .ifPresent(problem -> {
+          throw new IllegalArgumentException(problem + ": " + baseUrl);
+        });
   }
 
   /** The site host: the host of the base URL. */

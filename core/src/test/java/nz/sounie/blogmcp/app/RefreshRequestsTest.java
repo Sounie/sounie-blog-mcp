@@ -150,15 +150,13 @@ class RefreshRequestsTest {
       CountDownLatch go = new CountDownLatch(1);
       List<Future<?>> callers =
           IntStream.range(0, THREADS)
-              .<Future<?>>mapToObj(
-                  i ->
-                      threads.submit(
-                          () -> {
-                            ready.countDown();
-                            go.await(WAIT_SECONDS, TimeUnit.SECONDS);
-                            IntStream.range(0, CALLS_PER_THREAD).forEach(n -> requests.request());
-                            return null;
-                          }))
+              .<Future<?>>mapToObj(i ->
+                  threads.submit(() -> {
+                    ready.countDown();
+                    go.await(WAIT_SECONDS, TimeUnit.SECONDS);
+                    IntStream.range(0, CALLS_PER_THREAD).forEach(n -> requests.request());
+                    return null;
+                  }))
               .toList();
       assertThat(ready.await(WAIT_SECONDS, TimeUnit.SECONDS)).as("callers ready").isTrue();
       go.countDown();

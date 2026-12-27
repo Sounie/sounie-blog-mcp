@@ -202,9 +202,8 @@ class SyncSiteTest {
     @Test
     void each_event_is_published_only_after_its_post_is_saved() {
       List<Boolean> storedWhenPublished = new ArrayList<>();
-      events.onPublish(
-          event ->
-              storedWhenPublished.add(posts.isStored(((CatalogPostPublished) event).postId())));
+      events.onPublish(event ->
+          storedWhenPublished.add(posts.isStored(((CatalogPostPublished) event).postId())));
       wordPress.willServe(
           SOUNIE_WP_ID, page(available(wpPost("1", T1)), available(wpPost("2", T2))));
 
@@ -310,12 +309,11 @@ class SyncSiteTest {
       assertThat(report.skipped()).isEmpty();
       assertThat(report.warnings())
           .singleElement()
-          .satisfies(
-              warning -> {
-                assertThat(warning.kind()).isEqualTo(SyncWarning.Kind.SOURCE_NOTE);
-                assertThat(warning.sourcePostId()).contains(new SourcePostId("1"));
-                assertThat(warning.detail()).contains("99");
-              });
+          .satisfies(warning -> {
+            assertThat(warning.kind()).isEqualTo(SyncWarning.Kind.SOURCE_NOTE);
+            assertThat(warning.sourcePostId()).contains(new SourcePostId("1"));
+            assertThat(warning.detail()).contains("99");
+          });
     }
 
     @Test
@@ -412,12 +410,11 @@ class SyncSiteTest {
 
       assertThat(events.eventsOfType(CatalogPostRevised.class))
           .singleElement()
-          .satisfies(
-              revised -> {
-                assertThat(revised.postId()).isEqualTo("elegant:371460637286630063");
-                assertThat(revised.changed()).containsExactlyInAnyOrder("BODY", "COMPLETENESS");
-                assertThat(revised.completeness()).isEqualTo("FULL");
-              });
+          .satisfies(revised -> {
+            assertThat(revised.postId()).isEqualTo("elegant:371460637286630063");
+            assertThat(revised.changed()).containsExactlyInAnyOrder("BODY", "COMPLETENESS");
+            assertThat(revised.completeness()).isEqualTo("FULL");
+          });
     }
   }
 
@@ -477,12 +474,11 @@ class SyncSiteTest {
       assertThat(publishedPostIds()).containsExactly("sounie-wp:1", "sounie-wp:3");
       assertThat(report.skipped())
           .singleElement()
-          .satisfies(
-              skipped -> {
-                assertThat(skipped.sourcePostId()).contains(new SourcePostId("30"));
-                assertThat(skipped.reason()).isEqualTo(SkipReason.MALFORMED);
-                assertThat(skipped.detail()).isNotBlank();
-              });
+          .satisfies(skipped -> {
+            assertThat(skipped.sourcePostId()).contains(new SourcePostId("30"));
+            assertThat(skipped.reason()).isEqualTo(SkipReason.MALFORMED);
+            assertThat(skipped.detail()).isNotBlank();
+          });
       assertThat(report.outcome()).isEqualTo(SyncOutcome.COMPLETED);
       assertThat(checkpointOf(SOUNIE_WP_ID)).contains(T3);
     }
@@ -513,11 +509,10 @@ class SyncSiteTest {
       assertThat(posts.findIdsBySite(SOUNIE_WP_ID)).containsExactly(wpId("2"));
       assertThat(report.skipped())
           .singleElement()
-          .satisfies(
-              skipped -> {
-                assertThat(skipped.sourcePostId()).contains(new SourcePostId("1"));
-                assertThat(skipped.reason()).isEqualTo(SkipReason.MALFORMED);
-              });
+          .satisfies(skipped -> {
+            assertThat(skipped.sourcePostId()).contains(new SourcePostId("1"));
+            assertThat(skipped.reason()).isEqualTo(SkipReason.MALFORMED);
+          });
       assertThat(report.outcome()).isEqualTo(SyncOutcome.COMPLETED);
     }
 
@@ -539,11 +534,10 @@ class SyncSiteTest {
       assertThat(report.revised()).isZero();
       assertThat(report.skipped())
           .singleElement()
-          .satisfies(
-              skipped -> {
-                assertThat(skipped.sourcePostId()).contains(new SourcePostId("123"));
-                assertThat(skipped.reason()).isEqualTo(SkipReason.MALFORMED);
-              });
+          .satisfies(skipped -> {
+            assertThat(skipped.sourcePostId()).contains(new SourcePostId("123"));
+            assertThat(skipped.reason()).isEqualTo(SkipReason.MALFORMED);
+          });
       assertThat(report.outcome()).isEqualTo(SyncOutcome.COMPLETED);
     }
 
@@ -568,11 +562,10 @@ class SyncSiteTest {
       assertThat(events.events()).isEmpty();
       assertThat(report.skipped())
           .singleElement()
-          .satisfies(
-              skipped -> {
-                assertThat(skipped.sourcePostId()).contains(new SourcePostId("456"));
-                assertThat(skipped.reason()).isEqualTo(SkipReason.DUPLICATE_CANONICAL_URL);
-              });
+          .satisfies(skipped -> {
+            assertThat(skipped.sourcePostId()).contains(new SourcePostId("456"));
+            assertThat(skipped.reason()).isEqualTo(SkipReason.DUPLICATE_CANONICAL_URL);
+          });
     }
 
     @Test
@@ -603,11 +596,10 @@ class SyncSiteTest {
       assertThat(events.events()).isEmpty();
       assertThat(report.skipped())
           .singleElement()
-          .satisfies(
-              skipped -> {
-                assertThat(skipped.sourcePostId()).contains(new SourcePostId("456"));
-                assertThat(skipped.reason()).isEqualTo(SkipReason.DUPLICATE_CANONICAL_URL);
-              });
+          .satisfies(skipped -> {
+            assertThat(skipped.sourcePostId()).contains(new SourcePostId("456"));
+            assertThat(skipped.reason()).isEqualTo(SkipReason.DUPLICATE_CANONICAL_URL);
+          });
     }
 
     @Test
@@ -911,11 +903,9 @@ class SyncSiteTest {
 
       assertThat(events.eventsOfType(CatalogPostPublished.class))
           .singleElement()
-          .satisfies(
-              published ->
-                  assertThat(published.images())
-                      .containsExactly(
-                          new CatalogPostImage("https://x.example/a.jpg", "Swan", "")));
+          .satisfies(published ->
+              assertThat(published.images())
+                  .containsExactly(new CatalogPostImage("https://x.example/a.jpg", "Swan", "")));
     }
 
     @Test
@@ -965,13 +955,12 @@ class SyncSiteTest {
           page(available(wpPost("1", T1)), available(wpPost("2", T2)), available(wpPost("3", T3))),
           page(available(wpPost("4", T4)), available(wpPost("5", T5)), available(wpPost("6", T6))),
           page(available(wpPost("7", T6))));
-      events.onPublish(
-          event -> {
-            if (event instanceof CatalogPostPublished published
-                && published.postId().equals("sounie-wp:5")) {
-              stop.set(true);
-            }
-          });
+      events.onPublish(event -> {
+        if (event instanceof CatalogPostPublished published
+            && published.postId().equals("sounie-wp:5")) {
+          stop.set(true);
+        }
+      });
 
       SyncReport report = syncSite.run(SOUNIE_WP_ID, SyncMode.RECONCILE, stop::get);
 
@@ -1190,11 +1179,10 @@ class SyncSiteTest {
           .containsExactlyInAnyOrder(elegantId("1"), elegantId("3"));
       assertThat(events.eventsOfType(CatalogPostWithdrawn.class))
           .singleElement()
-          .satisfies(
-              withdrawn -> {
-                assertThat(withdrawn.postId()).isEqualTo("elegant:2");
-                assertThat(withdrawn.reason()).isEqualTo("NO_LONGER_LISTED");
-              });
+          .satisfies(withdrawn -> {
+            assertThat(withdrawn.postId()).isEqualTo("elegant:2");
+            assertThat(withdrawn.reason()).isEqualTo("NO_LONGER_LISTED");
+          });
       assertThat(report.withdrawn()).isEqualTo(1);
       assertThat(checkpointOf(ELEGANT_ID)).contains(checkpoint);
       assertThat(lastReconciledAtOf(ELEGANT_ID)).contains(previousReconcile);
@@ -1282,12 +1270,11 @@ class SyncSiteTest {
       givenCheckpoint(SOUNIE_WP_ID, T1, previousReconcile);
       wordPress.willServe(SOUNIE_WP_ID, page(available(wpPost("1", T1))));
       wordPress.willAnswer(PostPresence.GONE, wpId("2"), wpId("3"), wpId("4"));
-      events.onPublish(
-          event -> {
-            if (event instanceof CatalogPostWithdrawn) {
-              stop.set(true);
-            }
-          });
+      events.onPublish(event -> {
+        if (event instanceof CatalogPostWithdrawn) {
+          stop.set(true);
+        }
+      });
 
       SyncReport report = syncSite.run(SOUNIE_WP_ID, SyncMode.RECONCILE, stop::get);
 

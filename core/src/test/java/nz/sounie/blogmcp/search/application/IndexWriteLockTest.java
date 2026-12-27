@@ -28,16 +28,14 @@ class IndexWriteLockTest {
       java.util.List<Future<Integer>> results = new java.util.ArrayList<>();
       for (int i = 0; i < 4; i++) {
         results.add(
-            pool.submit(
-                () -> {
-                  start.await();
-                  return lock.locked(
-                      () -> {
-                        maxInside.accumulateAndGet(inside.incrementAndGet(), Math::max);
-                        Thread.onSpinWait();
-                        return inside.decrementAndGet();
-                      });
-                }));
+            pool.submit(() -> {
+              start.await();
+              return lock.locked(() -> {
+                maxInside.accumulateAndGet(inside.incrementAndGet(), Math::max);
+                Thread.onSpinWait();
+                return inside.decrementAndGet();
+              });
+            }));
       }
       start.countDown();
       for (Future<Integer> result : results) {

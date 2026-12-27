@@ -216,13 +216,12 @@ class IndexedPostTest {
   private IndexedPost withImageIndexes(int... indexes) {
     List<IndexedImage> images =
         java.util.Arrays.stream(indexes)
-            .mapToObj(
-                i ->
-                    new IndexedImage(
-                        i,
-                        URI.create("https://x.example/" + i + ".jpg"),
-                        "image " + i,
-                        Vectors.axis(DIMENSION, 10 + Math.abs(i))))
+            .mapToObj(i ->
+                new IndexedImage(
+                    i,
+                    URI.create("https://x.example/" + i + ".jpg"),
+                    "image " + i,
+                    Vectors.axis(DIMENSION, 10 + Math.abs(i))))
             .toList();
     return IndexedPost.restore(post.id(), post.metadata(), STORED, List.of(), images);
   }

@@ -42,7 +42,8 @@ class BlogMcpServerSessionTest {
   private static final String INITIALIZE =
       """
       {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18",\
-      "capabilities":{},"clientInfo":{"name":"ac-app-58","version":"1"}}}""";
+      "capabilities":{},"clientInfo":{"name":"ac-app-58","version":"1"}}}\
+      """;
 
   private final CountDownLatch sessionClosed = new CountDownLatch(1);
   private final List<String> stdout = new CopyOnWriteArrayList<>();
@@ -84,12 +85,11 @@ class BlogMcpServerSessionTest {
     Thread closer =
         Thread.ofPlatform()
             .daemon()
-            .start(
-                () -> {
-                  if (server != null) {
-                    server.close();
-                  }
-                });
+            .start(() -> {
+              if (server != null) {
+                server.close();
+              }
+            });
     closer.join(Duration.ofSeconds(5));
     closeQuietly(toServer);
     closeQuietly(stdin == null ? null : stdin.source());
@@ -117,16 +117,15 @@ class BlogMcpServerSessionTest {
     // On its own thread: once the SDK stops reading, the write blocks until the pipe is closed.
     Thread.ofPlatform()
         .daemon()
-        .start(
-            () -> {
-              try {
-                toServer.write(oversized);
-                toServer.write('\n');
-                toServer.flush();
-              } catch (IOException e) {
-                // The session closed while the line was being written.
-              }
-            });
+        .start(() -> {
+          try {
+            toServer.write(oversized);
+            toServer.write('\n');
+            toServer.flush();
+          } catch (IOException e) {
+            // The session closed while the line was being written.
+          }
+        });
 
     assertThat(sessionClosed.await(CLOSE_WITHIN.toSeconds(), TimeUnit.SECONDS))
         .as("onSessionClosed called within %s", CLOSE_WITHIN)
@@ -165,14 +164,13 @@ class BlogMcpServerSessionTest {
                 Channels.newInputStream(output.source()), StandardCharsets.UTF_8));
     Thread.ofPlatform()
         .daemon()
-        .start(
-            () -> {
-              try (lines) {
-                lines.lines().forEach(stdout::add);
-              } catch (IOException | UncheckedIOException e) {
-                // The pipe was closed at the end of the test.
-              }
-            });
+        .start(() -> {
+          try (lines) {
+            lines.lines().forEach(stdout::add);
+          } catch (IOException | UncheckedIOException e) {
+            // The pipe was closed at the end of the test.
+          }
+        });
   }
 
   private static void closeQuietly(AutoCloseable closeable) {

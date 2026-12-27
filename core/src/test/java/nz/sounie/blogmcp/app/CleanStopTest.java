@@ -93,13 +93,12 @@ class CleanStopTest {
     AtomicBoolean first = new AtomicBoolean(true);
     FakeEmbedder blocking =
         new FakeEmbedder()
-            .beforeEachPassageCall(
-                passages -> {
-                  if (first.getAndSet(false)) {
-                    embedding.countDown();
-                    awaitQuietly(release);
-                  }
-                });
+            .beforeEachPassageCall(passages -> {
+              if (first.getAndSet(false)) {
+                embedding.countDown();
+                awaitQuietly(release);
+              }
+            });
     StopRequest stop = new StopRequest();
     Wiring wiring = wiring(blocking, stop);
 

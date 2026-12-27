@@ -93,9 +93,8 @@ class IndexFileLoaderTest {
     return Stream.of(
         Arguments.of(
             "image vector of the wrong dimension",
-            change(
-                file ->
-                    IndexFileJson.image(file, 0).put("vector", IndexFileJson.vector(ones(383))))),
+            change(file ->
+                IndexFileJson.image(file, 0).put("vector", IndexFileJson.vector(ones(383))))),
         Arguments.of(
             "image indexes out of order",
             change(file -> IndexFileJson.image(file, 1).put("index", 0))),

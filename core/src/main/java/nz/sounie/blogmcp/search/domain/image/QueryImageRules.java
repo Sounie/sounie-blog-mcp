@@ -95,10 +95,9 @@ final class QueryImageRules {
     rules.stream()
         .flatMap(rule -> rule.check(value).stream())
         .findFirst()
-        .ifPresent(
-            rejection -> {
-              throw rejection;
-            });
+        .ifPresent(rejection -> {
+          throw rejection;
+        });
   }
 
   private static boolean hasImageFileName(Path path) {

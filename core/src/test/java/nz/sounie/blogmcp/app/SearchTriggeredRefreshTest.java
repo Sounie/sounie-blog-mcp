@@ -68,16 +68,15 @@ class SearchTriggeredRefreshTest {
   private final AtomicBoolean blockNextNewPost = new AtomicBoolean(true);
   private final FakeEmbedder embedder =
       new FakeEmbedder()
-          .beforeEachPassageCall(
-              passages -> {
-                boolean newPost =
-                    passages.stream()
-                        .anyMatch(p -> p.text().toLowerCase(Locale.ROOT).contains("kakapo"));
-                if (newPost && blockNextNewPost.getAndSet(false)) {
-                  embeddingFirstNewPost.countDown();
-                  awaitQuietly(releaseEmbedder);
-                }
-              });
+          .beforeEachPassageCall(passages -> {
+            boolean newPost =
+                passages.stream()
+                    .anyMatch(p -> p.text().toLowerCase(Locale.ROOT).contains("kakapo"));
+            if (newPost && blockNextNewPost.getAndSet(false)) {
+              embeddingFirstNewPost.countDown();
+              awaitQuietly(releaseEmbedder);
+            }
+          });
   private final ExecutorJobTimer timer = new ExecutorJobTimer();
 
   private Wiring wiring;

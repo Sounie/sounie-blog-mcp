@@ -257,11 +257,10 @@ class SyncAllSitesTest {
     assertThat(blogger.presenceRequests()).as("AC-CAT-56: no confirmation").isEmpty();
     assertThat(events.eventsOfType(CatalogPostWithdrawn.class)).as("withdrawals").isEmpty();
     assertThat(Stream.of(SOUNIE_WP_ID, ELEGANT_ID, THIRD_ID))
-        .allSatisfy(
-            siteId ->
-                assertThat(posts.findById(new PostId(siteId, new SourcePostId("2"))))
-                    .as("unlisted post 2 of %s", siteId.value())
-                    .isPresent());
+        .allSatisfy(siteId ->
+            assertThat(posts.findById(new PostId(siteId, new SourcePostId("2"))))
+                .as("unlisted post 2 of %s", siteId.value())
+                .isPresent());
     assertThat(checkpoints.find(SOUNIE_WP_ID).orElseThrow().lastReconciledAt())
         .contains(NOW.minus(Duration.ofDays(2)));
     assertThat(checkpoints.find(ELEGANT_ID).orElseThrow().lastReconciledAt())

@@ -57,17 +57,16 @@ class ConcurrentToolCallsTest {
   private static FakeBlogSource.Step version(String letter, String word, Instant updatedAt) {
     return new FakeBlogSource.Page(
         IntStream.rangeClosed(1, POSTS)
-            .mapToObj(
-                n ->
-                    (SourceEntry)
-                        new SourceEntry.Available(
-                            aSnapshot()
-                                .sourcePostId(String.valueOf(n))
-                                .title(letter + " " + n)
-                                .body(word + " " + n + " records in java")
-                                .publishedAt(Instant.parse("2026-09-01T00:00:00Z"))
-                                .updatedAt(updatedAt)
-                                .build()))
+            .mapToObj(n ->
+                (SourceEntry)
+                    new SourceEntry.Available(
+                        aSnapshot()
+                            .sourcePostId(String.valueOf(n))
+                            .title(letter + " " + n)
+                            .body(word + " " + n + " records in java")
+                            .publishedAt(Instant.parse("2026-09-01T00:00:00Z"))
+                            .updatedAt(updatedAt)
+                            .build()))
             .toList());
   }
 
@@ -100,32 +99,29 @@ class ConcurrentToolCallsTest {
     List<Callable<CallToolResult>> calls = new ArrayList<>();
     for (int i = 0; i < 20; i++) {
       String postId = "sounie-wp:" + (1 + i % POSTS);
-      calls.add(
-          () -> {
-            start.await();
-            return tools
-                .searchPosts()
-                .callHandler()
-                .apply(null, request("search_posts", Map.of("query", "records in java")));
-          });
-      calls.add(
-          () -> {
-            start.await();
-            return tools
-                .getPost()
-                .callHandler()
-                .apply(null, request("get_post", Map.of("post", postId)));
-          });
+      calls.add(() -> {
+        start.await();
+        return tools
+            .searchPosts()
+            .callHandler()
+            .apply(null, request("search_posts", Map.of("query", "records in java")));
+      });
+      calls.add(() -> {
+        start.await();
+        return tools
+            .getPost()
+            .callHandler()
+            .apply(null, request("get_post", Map.of("post", postId)));
+      });
     }
 
     ExecutorService pool = Executors.newFixedThreadPool(41);
     try {
       Future<?> sync =
-          pool.submit(
-              () -> {
-                awaitQuietly(start);
-                wiring.job().run();
-              });
+          pool.submit(() -> {
+            awaitQuietly(start);
+            wiring.job().run();
+          });
       List<Future<CallToolResult>> answers = calls.stream().map(pool::submit).toList();
       start.countDown();
 

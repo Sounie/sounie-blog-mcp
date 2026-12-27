@@ -108,11 +108,10 @@ class WithdrawalConfirmationTest {
         .containsExactlyInAnyOrderElementsOf(wpIds("101", "103"));
     assertThat(events.eventsOfType(CatalogPostWithdrawn.class))
         .singleElement()
-        .satisfies(
-            withdrawn -> {
-              assertThat(withdrawn.postId()).isEqualTo("sounie-wp:102");
-              assertThat(withdrawn.reason()).isEqualTo("NO_LONGER_LISTED");
-            });
+        .satisfies(withdrawn -> {
+          assertThat(withdrawn.postId()).isEqualTo("sounie-wp:102");
+          assertThat(withdrawn.reason()).isEqualTo("NO_LONGER_LISTED");
+        });
   }
 
   @Test

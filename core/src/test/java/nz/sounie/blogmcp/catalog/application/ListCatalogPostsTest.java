@@ -74,12 +74,11 @@ class ListCatalogPostsTest {
 
     assertThat(listCatalogPosts.currentPosts())
         .singleElement()
-        .satisfies(
-            state ->
-                assertThat(state.images())
-                    .containsExactly(
-                        new CatalogPostImage("https://x.example/a.jpg", "Swan", ""),
-                        new CatalogPostImage("https://x.example/b.jpg", "", "Grapes")));
+        .satisfies(state ->
+            assertThat(state.images())
+                .containsExactly(
+                    new CatalogPostImage("https://x.example/a.jpg", "Swan", ""),
+                    new CatalogPostImage("https://x.example/b.jpg", "", "Grapes")));
   }
 
   @Test

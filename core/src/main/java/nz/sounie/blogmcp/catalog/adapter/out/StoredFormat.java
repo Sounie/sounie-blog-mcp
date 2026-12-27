@@ -25,9 +25,8 @@ record StoredFormat(int written, Set<Integer> readable) {
   void require(Integer stored) {
     Optional.ofNullable(stored)
         .filter(readable::contains)
-        .orElseThrow(
-            () ->
-                new IllegalArgumentException(
-                    "Unknown format " + stored + "; this version reads formats " + readable));
+        .orElseThrow(() ->
+            new IllegalArgumentException(
+                "Unknown format " + stored + "; this version reads formats " + readable));
   }
 }

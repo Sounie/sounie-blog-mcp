@@ -39,9 +39,8 @@ public record WordSequence(List<String> words) {
   private static Stream<String> pieces(String word) {
     int[] codePoints = word.codePoints().toArray();
     return IntStream.iterate(0, start -> start < codePoints.length, start -> start + MAX_WORD_CHARS)
-        .mapToObj(
-            start ->
-                new String(codePoints, start, Math.min(MAX_WORD_CHARS, codePoints.length - start)));
+        .mapToObj(start ->
+            new String(codePoints, start, Math.min(MAX_WORD_CHARS, codePoints.length - start)));
   }
 
   /** The text without leading or trailing white space, by the same rule that separates words. */

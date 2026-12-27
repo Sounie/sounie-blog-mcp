@@ -110,19 +110,18 @@ class PostToIndexTest {
     };
     args[nullArgument] = null;
 
-    assertThatThrownBy(
-            () ->
-                PostToIndex.of(
-                    (String) args[0],
-                    (String) args[1],
-                    (String) args[2],
-                    (String) args[3],
-                    (String) args[4],
-                    (String) args[5],
-                    castTags(args[6]),
-                    castImages(args[7]),
-                    (Instant) args[8],
-                    (Instant) args[9]))
+    assertThatThrownBy(() ->
+            PostToIndex.of(
+                (String) args[0],
+                (String) args[1],
+                (String) args[2],
+                (String) args[3],
+                (String) args[4],
+                (String) args[5],
+                castTags(args[6]),
+                castImages(args[7]),
+                (Instant) args[8],
+                (Instant) args[9]))
         .isInstanceOf(MalformedCatalogPost.class);
   }
 
@@ -141,19 +140,18 @@ class PostToIndexTest {
   void rejects_a_null_tag() {
     Set<String> tags = new java.util.HashSet<>(java.util.Arrays.asList("Java", null));
 
-    assertThatThrownBy(
-            () ->
-                PostToIndex.of(
-                    "sounie-wp:1",
-                    "sounie-wp",
-                    "https://blog2.sounie.nz/1/",
-                    "Title",
-                    "Body text",
-                    "FULL",
-                    tags,
-                    IMAGES,
-                    PUBLISHED,
-                    UPDATED))
+    assertThatThrownBy(() ->
+            PostToIndex.of(
+                "sounie-wp:1",
+                "sounie-wp",
+                "https://blog2.sounie.nz/1/",
+                "Title",
+                "Body text",
+                "FULL",
+                tags,
+                IMAGES,
+                PUBLISHED,
+                UPDATED))
         .isInstanceOf(MalformedCatalogPost.class);
   }
 
@@ -162,19 +160,18 @@ class PostToIndexTest {
   void rejects_a_null_image() {
     List<PostImage> images = java.util.Arrays.asList(IMAGES.getFirst(), null);
 
-    assertThatThrownBy(
-            () ->
-                PostToIndex.of(
-                    "sounie-wp:1",
-                    "sounie-wp",
-                    "https://blog2.sounie.nz/1/",
-                    "Title",
-                    "Body text",
-                    "FULL",
-                    Set.of("Java"),
-                    images,
-                    PUBLISHED,
-                    UPDATED))
+    assertThatThrownBy(() ->
+            PostToIndex.of(
+                "sounie-wp:1",
+                "sounie-wp",
+                "https://blog2.sounie.nz/1/",
+                "Title",
+                "Body text",
+                "FULL",
+                Set.of("Java"),
+                images,
+                PUBLISHED,
+                UPDATED))
         .isInstanceOf(MalformedCatalogPost.class);
   }
 }

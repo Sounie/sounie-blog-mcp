@@ -176,11 +176,10 @@ final class JsonHttp {
 
   private static String encode(Map<String, String> query) {
     return query.entrySet().stream()
-        .map(
-            parameter ->
-                URLEncoder.encode(parameter.getKey(), StandardCharsets.UTF_8)
-                    + "="
-                    + URLEncoder.encode(parameter.getValue(), StandardCharsets.UTF_8))
+        .map(parameter ->
+            URLEncoder.encode(parameter.getKey(), StandardCharsets.UTF_8)
+                + "="
+                + URLEncoder.encode(parameter.getValue(), StandardCharsets.UTF_8))
         .collect(Collectors.joining("&"));
   }
 }

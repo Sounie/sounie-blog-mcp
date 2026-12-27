@@ -31,10 +31,8 @@ class BundledModelFilesTest {
 
   @Test
   void a_missing_resource_fails_naming_it() {
-    assertThatThrownBy(
-            () ->
-                BundledModelFiles.extract(
-                    BundledModelFilesTest.class, FIXTURE, List.of("absent.onnx")))
+    assertThatThrownBy(() ->
+            BundledModelFiles.extract(BundledModelFilesTest.class, FIXTURE, List.of("absent.onnx")))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining(FIXTURE + "/absent.onnx");
   }

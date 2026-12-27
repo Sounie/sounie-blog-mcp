@@ -28,10 +28,9 @@ class EmbeddingProviderDiscoveryTest {
   @Test
   @DisplayName("AC-SRCH-42: startup rejects a runtime classpath with multiple providers")
   void rejects_multiple_discovered_providers() {
-    assertThatThrownBy(
-            () ->
-                EmbeddingProviderDiscovery.requireExactlyOne(
-                    List.of(ONLY_PROVIDER, new TestProvider())))
+    assertThatThrownBy(() ->
+            EmbeddingProviderDiscovery.requireExactlyOne(
+                List.of(ONLY_PROVIDER, new TestProvider())))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("exactly one");
   }

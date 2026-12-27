@@ -47,13 +47,15 @@ class FatalToolErrorReplyTest {
   private static final String INITIALIZE =
       """
       {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18",\
-      "capabilities":{},"clientInfo":{"name":"ac-app-73","version":"1"}}}""";
+      "capabilities":{},"clientInfo":{"name":"ac-app-73","version":"1"}}}\
+      """;
   private static final String INITIALIZED =
       "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}";
   private static final String SEARCH =
       """
       {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search_posts",\
-      "arguments":{"query":"gradle"}}}""";
+      "arguments":{"query":"gradle"}}}\
+      """;
 
   private final SessionEnd session = new SessionEnd();
   private final List<String> steps = new CopyOnWriteArrayList<>();
@@ -107,15 +109,14 @@ class FatalToolErrorReplyTest {
         Thread.ofPlatform()
             .daemon()
             .name("ac-app-73-main")
-            .start(
-                () -> {
-                  try {
-                    session.await();
-                    sequence.run();
-                  } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                  }
-                });
+            .start(() -> {
+              try {
+                session.await();
+                sequence.run();
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+              }
+            });
 
     send(INITIALIZE + "\n");
     assertThat(awaitAnswer(1)).as("answer to initialize").isPresent();
@@ -157,11 +158,10 @@ class FatalToolErrorReplyTest {
         .filter(line -> line.contains("\"id\":2"))
         .findFirst()
         .map(FatalToolErrorReplyTest::resultOf)
-        .ifPresent(
-            result -> {
-              assertThat(result).containsEntry("isError", true);
-              assertThat(result.get("content").toString()).contains(GENERIC_MESSAGE);
-            });
+        .ifPresent(result -> {
+          assertThat(result).containsEntry("isError", true);
+          assertThat(result.get("content").toString()).contains(GENERIC_MESSAGE);
+        });
   }
 
   private static Map<String, Object> resultOf(String line) {
@@ -202,14 +202,13 @@ class FatalToolErrorReplyTest {
                 Channels.newInputStream(output.source()), StandardCharsets.UTF_8));
     Thread.ofPlatform()
         .daemon()
-        .start(
-            () -> {
-              try (lines) {
-                lines.lines().forEach(stdout::add);
-              } catch (IOException | UncheckedIOException e) {
-                // The pipe was closed at the end of the test.
-              }
-            });
+        .start(() -> {
+          try (lines) {
+            lines.lines().forEach(stdout::add);
+          } catch (IOException | UncheckedIOException e) {
+            // The pipe was closed at the end of the test.
+          }
+        });
   }
 
   private static void closeQuietly(AutoCloseable closeable) {

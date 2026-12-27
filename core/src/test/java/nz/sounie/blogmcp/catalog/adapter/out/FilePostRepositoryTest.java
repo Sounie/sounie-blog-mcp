@@ -109,11 +109,10 @@ class FilePostRepositoryTest extends PostRepositoryContract {
 
     FilePostRepository reopened = reopen();
 
-    posts.forEach(
-        post -> {
-          assertSamePost(reopened.findById(post.id()), post);
-          assertSamePost(reopened.findByCanonicalUrl(post.url()), post);
-        });
+    posts.forEach(post -> {
+      assertSamePost(reopened.findById(post.id()), post);
+      assertSamePost(reopened.findByCanonicalUrl(post.url()), post);
+    });
     assertThat(reopened.findById(posts.get(0).id()).orElseThrow().tags())
         .extracting(Tag::value)
         .containsExactly("Java", "gRPC", "kotlin");
@@ -199,11 +198,10 @@ class FilePostRepositoryTest extends PostRepositoryContract {
             corruptJson(json -> json.put("canonicalUrl", "http://blog2.sounie.nz/123/"))),
         Arguments.of(
             "missing title",
-            corruptJson(
-                json -> {
-                  json.remove("title");
-                  return json;
-                })));
+            corruptJson(json -> {
+              json.remove("title");
+              return json;
+            })));
   }
 
   private static UnaryOperator<byte[]> corruptBytes(UnaryOperator<byte[]> change) {
@@ -308,11 +306,10 @@ class FilePostRepositoryTest extends PostRepositoryContract {
     return Stream.of(
         Arguments.of(
             "missing format",
-            corruptJson(
-                json -> {
-                  json.remove("format");
-                  return json;
-                })),
+            corruptJson(json -> {
+              json.remove("format");
+              return json;
+            })),
         Arguments.of("format 3", corruptJson(json -> json.put("format", 3))),
         Arguments.of("format 0", corruptJson(json -> json.put("format", 0))));
   }
@@ -416,20 +413,19 @@ class FilePostRepositoryTest extends PostRepositoryContract {
 
     try (ExecutorService threads = Executors.newFixedThreadPool(3)) {
       Future<?> writer =
-          threads.submit(
-              () -> {
-                try {
-                  start.await();
-                  for (int v = 1; v <= 200; v++) {
-                    Post post = repository.findById(POST_123.postId()).orElseThrow();
-                    post.revise(TestSites.SOUNIE_WP, version(v).build());
-                    repository.save(post);
-                  }
-                } finally {
-                  writing.set(false);
-                }
-                return null;
-              });
+          threads.submit(() -> {
+            try {
+              start.await();
+              for (int v = 1; v <= 200; v++) {
+                Post post = repository.findById(POST_123.postId()).orElseThrow();
+                post.revise(TestSites.SOUNIE_WP, version(v).build());
+                repository.save(post);
+              }
+            } finally {
+              writing.set(false);
+            }
+            return null;
+          });
       List<Future<List<String>>> readers =
           List.of(
               threads.submit(() -> read(start, writing)),

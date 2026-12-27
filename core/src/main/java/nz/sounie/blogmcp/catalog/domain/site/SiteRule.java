@@ -28,10 +28,9 @@ enum SiteRule {
     @Override
     Optional<SitesConfigurationViolation> check(SiteDefinition definition) {
       return Site.baseUrlProblem(definition.baseUrl())
-          .map(
-              kind ->
-                  new SitesConfigurationViolation(
-                      kind, "invalid base URL: '" + definition.baseUrl() + "'"));
+          .map(kind ->
+              new SitesConfigurationViolation(
+                  kind, "invalid base URL: '" + definition.baseUrl() + "'"));
     }
   };
 

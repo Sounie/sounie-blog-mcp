@@ -37,14 +37,13 @@ class SyncIntervalSettingTest {
     SyncIntervalSetting setting = new SyncIntervalSetting.WholeHours(hours);
 
     assertThat(setting.violation())
-        .hasValueSatisfying(
-            violation -> {
-              assertThat(violation.kind()).isEqualTo(INVALID_SYNC_INTERVAL);
-              assertThat(violation.detail())
-                  .contains("syncEveryHours")
-                  .contains("at least 1")
-                  .contains(String.valueOf(hours));
-            });
+        .hasValueSatisfying(violation -> {
+          assertThat(violation.kind()).isEqualTo(INVALID_SYNC_INTERVAL);
+          assertThat(violation.detail())
+              .contains("syncEveryHours")
+              .contains("at least 1")
+              .contains(String.valueOf(hours));
+        });
   }
 
   @ParameterizedTest
@@ -54,13 +53,12 @@ class SyncIntervalSettingTest {
     SyncIntervalSetting setting = new SyncIntervalSetting.Unparseable(text);
 
     assertThat(setting.violation())
-        .hasValueSatisfying(
-            violation -> {
-              assertThat(violation.kind()).isEqualTo(INVALID_SYNC_INTERVAL);
-              assertThat(violation.detail())
-                  .contains("syncEveryHours")
-                  .contains("whole number of hours")
-                  .contains(text);
-            });
+        .hasValueSatisfying(violation -> {
+          assertThat(violation.kind()).isEqualTo(INVALID_SYNC_INTERVAL);
+          assertThat(violation.detail())
+              .contains("syncEveryHours")
+              .contains("whole number of hours")
+              .contains(text);
+        });
   }
 }

@@ -73,10 +73,8 @@ public final class SitesConfiguration {
         Arrays.stream(ConfigurationRule.values()).flatMap(rule -> rule.check(definitions).stream());
     Stream<SitesConfigurationViolation> perSite =
         definitions.stream()
-            .flatMap(
-                definition ->
-                    Arrays.stream(SiteRule.values())
-                        .flatMap(rule -> rule.check(definition).stream()));
+            .flatMap(definition ->
+                Arrays.stream(SiteRule.values()).flatMap(rule -> rule.check(definition).stream()));
     return Stream.concat(acrossSites, perSite).toList();
   }
 

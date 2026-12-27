@@ -84,9 +84,8 @@ public final class JsonFileSiteDirectory implements SiteDirectory {
    */
   private static List<SiteDefinition> definitionsIn(JsonNode root) {
     return root.path("sites").values().stream()
-        .map(
-            site ->
-                new SiteDefinition(text(site, "id"), text(site, "platform"), text(site, "baseUrl")))
+        .map(site ->
+            new SiteDefinition(text(site, "id"), text(site, "platform"), text(site, "baseUrl")))
         .toList();
   }
 

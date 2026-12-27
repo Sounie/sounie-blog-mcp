@@ -159,10 +159,9 @@ class ReconcileIndexTest {
     assertThat(report.outcomes()).containsEntry(post.id(), IndexOutcome.RE_EMBEDDED);
     assertThat(selectedProvider.passageCallCount()).isEqualTo(1);
     assertThat(search.index.find(post.id()))
-        .hasValueSatisfying(
-            indexed ->
-                assertThat(indexed.fingerprint())
-                    .isEqualTo(SearchContext.indexerWith(selectedProvider).fingerprintOf(post)));
+        .hasValueSatisfying(indexed ->
+            assertThat(indexed.fingerprint())
+                .isEqualTo(SearchContext.indexerWith(selectedProvider).fingerprintOf(post)));
 
     SearchResults results =
         new nz.sounie.blogmcp.search.application.SearchPosts(search.index, selectedProvider)

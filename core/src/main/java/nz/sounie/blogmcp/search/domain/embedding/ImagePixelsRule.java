@@ -45,11 +45,10 @@ enum ImagePixelsRule {
     Arrays.stream(values())
         .filter(rule -> rule.brokenBy(width, height, length))
         .findFirst()
-        .ifPresent(
-            rule -> {
-              throw new InvalidImagePixels(
-                  rule.reason,
-                  "Image of " + width + " x " + height + " with " + length + " bytes: " + rule);
-            });
+        .ifPresent(rule -> {
+          throw new InvalidImagePixels(
+              rule.reason,
+              "Image of " + width + " x " + height + " with " + length + " bytes: " + rule);
+        });
   }
 }
