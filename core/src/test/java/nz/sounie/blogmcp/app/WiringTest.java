@@ -40,9 +40,11 @@ import nz.sounie.blogmcp.search.domain.image.ImageQuery;
 import nz.sounie.blogmcp.search.domain.index.PostMatch;
 import nz.sounie.blogmcp.search.domain.query.ImageSearchQuery;
 import nz.sounie.blogmcp.search.domain.query.PublishedDateRange;
+import nz.sounie.blogmcp.search.domain.query.QueryPassage;
 import nz.sounie.blogmcp.search.domain.query.ResultLimit;
 import nz.sounie.blogmcp.search.domain.query.SearchScope;
 import nz.sounie.blogmcp.search.domain.query.SiteFilter;
+import nz.sounie.blogmcp.search.domain.text.Passage;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -52,7 +54,9 @@ import org.junit.jupiter.params.provider.CsvSource;
 /**
  * The composition root over real files in a temporary data directory, with fakes of our own ports
  * for the blogs ({@code BlogSource}) and the model ({@code PassageEmbedder}, {@code QueryEmbedder},
- * {@code TokenCounter}).
+ * {@code TokenCounter}), and of our own {@code EmbeddingProvider} SPI ({@link
+ * ImageCapableTestProvider}, {@link MarkingTestProvider}) where wiring goes through {@link
+ * Adapters#withProvider}.
  */
 class WiringTest {
 
@@ -250,6 +254,46 @@ class WiringTest {
                       assertThat(match.postId().external()).isEqualTo("sounie-wp:1");
                       assertThat(match.matchedImage()).contains(URI.create(imageUrl));
                     }));
+  }
+
+  private Wiring wiringWithMarkingProvider(FakeBlogSource wordPress, FakeEmbedder embedder) {
+    Adapters adapters =
+        Adapters.withProvider(
+            Map.of(
+                Platform.WORDPRESS,
+                wordPress,
+                Platform.BLOGGER,
+                new FakeBlogSource(ChangeOrder.NEWEST_FIRST)),
+            new MarkingTestProvider(embedder),
+            Clock.fixed(NOW, ZoneOffset.UTC));
+    return Wiring.assemble(dataDirectory, ONE_SITE, adapters, errors);
+  }
+
+  @Test
+  @DisplayName("AC-SRCH-46: the selected provider's query preparation is applied to searches")
+  void applies_the_selected_providers_query_preparation_to_searches() {
+    FakeEmbedder embedder = new FakeEmbedder();
+    Wiring wiring = wiringWithMarkingProvider(wordPressServing(), embedder);
+
+    wiring.searchPosts().search(aQuery("records in java").build());
+
+    assertThat(embedder.queries())
+        .containsExactly(new QueryPassage("query-marker: records in java"));
+  }
+
+  @Test
+  @DisplayName("AC-SRCH-46: the selected provider's passage preparation is applied when indexing")
+  void applies_the_selected_providers_passage_preparation_when_indexing() {
+    FakeEmbedder embedder = new FakeEmbedder();
+    Wiring wiring = wiringWithMarkingProvider(wordPressServing(page(recordsPost())), embedder);
+
+    wiring.job().run();
+
+    assertThat(embedder.allPassages())
+        .extracting(Passage::text)
+        .containsExactly(
+            "passage-marker: Records in Java | "
+                + "Records in Java are transparent carriers for immutable data.");
   }
 
   @ParameterizedTest
