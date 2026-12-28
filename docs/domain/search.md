@@ -228,7 +228,7 @@ Invariants:
 `boolean remove(PostId)` (returns whether something was removed), `Stream<IndexedPost> all()`
 (a consistent snapshot per post), `Set<PostId> ids()`.
 
-`InMemoryVectorIndex` (in `search.adapter.out`, production code) keeps a concurrent map keyed by post ID.
+`InMemoryVectorIndex` (in `search.adapter.out`, test code only) keeps a concurrent map keyed by post ID.
 **File persistence is out of scope for this slice and belongs to slice 3**, next to the catalog's
 file repositories. Until then, a restart starts with an empty index and the startup reconcile rebuilds it.
 
