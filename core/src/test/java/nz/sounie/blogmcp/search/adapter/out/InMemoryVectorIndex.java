@@ -12,8 +12,8 @@ import nz.sounie.blogmcp.search.domain.post.PostId;
 
 /**
  * The vector index in memory, keyed by post ID. Each entry is an immutable {@link IndexedPost}
- * replaced as a whole, so readers always see one consistent version of a post. File persistence is
- * slice 3.
+ * replaced as a whole, so readers always see one consistent version of a post. A test fake of our
+ * own port: production uses {@link FileVectorIndex}, and both pass {@link VectorIndexContract}.
  */
 public final class InMemoryVectorIndex implements VectorIndex {
 
