@@ -121,7 +121,7 @@ LFS id:
 
 `tokenizer.json` is byte-identical to the one in `google/embeddinggemma-2` at `914f7f89…`.
 
-- **ONNX Runtime must be 1.31.0 or later.** 1.20.0, the version LangChain4j's BGE module brings, rejects
+- **ONNX Runtime must be 1.31.0 or later.** 1.20.0, the version LangChain4j's BGE module brought at the time, rejects
   the graph: `Unrecognized attribute: bits for operator GatherBlockQuantized`. The gemma2 module pins
   its own ONNX Runtime. Its jar has native libraries for linux-x64, linux-aarch64, osx-aarch64 and
   win-x64.

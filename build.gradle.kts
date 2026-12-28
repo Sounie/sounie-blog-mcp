@@ -92,8 +92,7 @@ configure(javaProjects) {
 
     tasks.withType<Test>().configureEach {
         // ADR 0005: DJL extracts its native tokenizer library to ~/.djl.ai by default, which the
-        // sandbox cannot write. DJL 0.36.0 reads DJL_CACHE_DIR as an environment variable or system
-        // property.
+        // sandbox cannot write. DJL reads DJL_CACHE_DIR as an environment variable or system property.
         systemProperty(
             "DJL_CACHE_DIR",
             rootProject.layout.buildDirectory.dir("djl-cache").get().asFile.absolutePath,

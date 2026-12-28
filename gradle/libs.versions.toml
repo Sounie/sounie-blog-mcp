@@ -14,7 +14,8 @@ pmd = "7.30.0"
 langchain4j-embeddings-bge-small-en-v15-q = "1.25.0-beta35"
 langchain4j = "1.25.0"
 djl = "0.41.0"
-# ADR 0010: the q8 EmbeddingGemma 2 graph needs 1.31+ (1.20, via LangChain4j, rejects it).
+# ADR 0010: the q8 EmbeddingGemma 2 graph needs 1.31+. Only providers/gemma2 uses this pin;
+# providers/onnx gets an older ONNX Runtime from LangChain4j's BGE module.
 onnxruntime = "1.32.0"
 mcp = "2.2.1"
 slf4j = "2.0.20"
