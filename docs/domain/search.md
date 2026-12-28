@@ -39,10 +39,9 @@ Search is responsible for:
 It is **not** responsible for:
 - fetching, storing or changing posts. The catalog owns them, and search only mirrors what it needs;
 - returning full post bodies (`get_post` is the catalog's `GetPost`);
-- the MCP protocol, the scheduler, `Main`, or **file persistence of the index**. All of these are
-  slice 3. In this slice the `VectorIndex` port has only an in-memory implementation, so the index
-  is rebuilt by a reconcile on every start until slice 3 adds file persistence next to the catalog's file
-  repositories.
+- the MCP protocol, the scheduler or `Main`, which belong to the `app` composition root (ADR 0006).
+  File persistence of the index is an adapter, `FileVectorIndex` (3.2, ADR 0007), so the domain
+  sees only the `VectorIndex` port.
 
 Search **never imports `catalog`** (ArchUnit `search_does_not_depend_on_catalog`). It learns about
 posts only through the published language in `nz.sounie.blogmcp.shared` (ADR 0003, ADR 0005).
@@ -113,7 +112,7 @@ posts only through the published language in `nz.sounie.blogmcp.shared` (ADR 000
 | Search scope | (phase 4) The part of a query that is not what to look for: the site filter, the published-date range and the result limit. It owns ranking: given the indexed posts and a query embedding, it filters, takes each post's best entry, ranks and cuts to the limit. Text and image queries share it. | `SearchScope` (`search.domain.query`), `SearchScope.rank(Stream<IndexedPost>, Embedding)`; `SearchQuery.scope()` |
 | Image search query | (phase 4) An image query with a search scope. | `ImageSearchQuery` (`search.domain.query`) |
 | Image search | (phase 4) The outcome of finding posts like an image: **ranked** (the search results), **image refused** (an image rejection) or **image unavailable** (a detail). An embedder failure is not an outcome: it stays `EmbedderUnavailable`, as for text search. | `ImageSearch` (sealed: `Ranked(SearchResults)`, `ImageRefused(ImageRejection)`, `ImageUnavailable(String detail)`; `search.application`) |
-| Vector index | Port holding every indexed post. In this slice it has an in-memory implementation only, and file persistence is slice 3. | `VectorIndex` (domain port), `InMemoryVectorIndex` (adapter.out) |
+| Vector index | Port holding every indexed post. Production persists it on disk, one file per post; tests use an in-memory implementation. | `VectorIndex` (domain port), `FileVectorIndex` and `InMemoryVectorIndex` (adapter.out) |
 | Index change | What an integration event asks of the index: **upsert** a post (for both a publish and a revise) or **remove** a post (for a withdraw). | `IndexChange` (sealed: `Upsert`, `Remove`) |
 | Index decision | What must happen to one post's entry: **add** (not indexed yet), **re-embed** (the fingerprint differs), **refresh metadata** (same fingerprint, different metadata), **keep** (nothing differs), **exclude** (a summary-only post), **remove** (withdrawn, or an orphan) or **unreadable** (a malformed catalog post whose ID is known: leave its entry untouched and report it as failed). Readable posts go through one entry point, `IndexDecision.forPost(...)`, for both events and reconciles. | `IndexDecision` (sealed: `Add`, `ReEmbed`, `RefreshMetadata`, `Keep`, `Exclude`, `Remove`, `Unreadable`) |
 | Index outcome | The result of applying one index decision: `ADDED`, `RE_EMBEDDED`, `METADATA_REFRESHED`, `UNCHANGED`, `REMOVED` (an entry was deleted, whether by `Remove` or `Exclude`), `ALREADY_ABSENT` (a `Remove` with no entry), `EXCLUDED` (an `Exclude` with no entry) or `FAILED` (embedding failed, or the decision was `Unreadable`). | `IndexOutcome` |
@@ -228,9 +227,13 @@ Invariants:
 `boolean remove(PostId)` (returns whether something was removed), `Stream<IndexedPost> all()`
 (a consistent snapshot per post), `Set<PostId> ids()`.
 
-`InMemoryVectorIndex` (in `search.adapter.out`, test code only) keeps a concurrent map keyed by post ID.
-**File persistence is out of scope for this slice and belongs to slice 3**, next to the catalog's
-file repositories. Until then, a restart starts with an empty index and the startup reconcile rebuilds it.
+`FileVectorIndex` (in `search.adapter.out`) is the production implementation (ADR 0007). It keeps
+one JSON file per post at `<data>/search/indexes/<profile>/<siteId>/<key>.json`, with vectors as
+base64 little-endian float32. It loads every file when opened, then is write-through, with lookups
+served from memory. A file it cannot read is quarantined, and a file built with another model is
+deleted; the next reconcile re-adds both. So a restart keeps the index, and the startup reconcile
+re-embeds only posts that are missing or changed. `InMemoryVectorIndex` (also in `search.adapter.out`,
+test code only) keeps a concurrent map keyed by post ID.
 
 Search is a brute-force scan: about 1–2k chunks × 384 dimensions for ONNX BGE; the selected
 alternative's configured dimension determines its arithmetic cost. No
@@ -735,8 +738,8 @@ event. No other context needs to know about indexing. Outcomes are returned as r
   It plans a `Remove` per orphan **only if no catalog entry is unidentified**. Otherwise no orphan is
   removed in that run, and the report carries `ORPHAN_REMOVAL_SUPPRESSED` (the same precaution as catalog AC-CAT-23). `ReconcileIndex` applies them **one post at a time** (one aggregate per transaction). A
   failure (for example, the embedder is unavailable) is recorded as `FAILED` for that post, and the remaining posts still go ahead.
-- **When it runs** (wired in slice 3): once at startup (with the in-memory index, this is the full
-  rebuild), and after each scheduled catalog `SyncAllSites` has finished, sequentially in the same scheduler job.
+- **When it runs** (wired in slice 3): once at startup (against the index loaded from disk, so only
+  missing or changed posts are embedded; with an empty index this is a full rebuild), and after each scheduled catalog `SyncAllSites` has finished, sequentially in the same scheduler job.
   So a reconcile never reads a catalog snapshot while that catalog is being synced.
 - **Empty catalog**: a reconcile against an empty catalog removes every indexed post. The catalog is local
   and authoritative, unlike a remote listing, so there is no suppression (owner decision, Q8).
