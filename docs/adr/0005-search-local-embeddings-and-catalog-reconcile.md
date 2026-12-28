@@ -4,6 +4,8 @@ Date: 2026-10-02
 
 ## Status
 Accepted (2026-10-02, by the owner, together with `docs/domain/search.md`)
+- **Decision 3's placement of the query instruction:** amended by ADR 0009 (each provider prepares its own queries).
+- **Decision 5:** replaced by ADR 0007 decisions 3 and 4 (the index is persisted in `FileVectorIndex`).
 
 ## Context
 Slice 2 adds the `search` context (already split from `catalog` by ADR 0003). It must turn posts into
@@ -50,6 +52,11 @@ Central, jar listings).
    query text. LangChain4j adds nothing itself. Passages are never prefixed (asymmetric retrieval,
    as the card recommends), so the prefix is not part of the `IndexRecipe` and changing it never
    re-embeds the index.
+   *Amended by ADR 0009:* the selected provider prepares each query (`EmbeddingProvider.prepareQuery`),
+   and `app.Adapters` wraps the result in a `QueryPassage`. The BGE prefix now lives in the ONNX
+   provider's `EmbeddingInputPreparation`, and Gemma2 uses its own (`Gemma2InputPreparation`).
+   `QueryPassage.of` still adds the BGE prefix, but only as the default of the text-only
+   constructors of `Adapters` and `SearchPosts`, which tests use.
 4. **Brute-force cosine** over all chunks. About 1–2k vectors of 384 floats needs no ANN library. Results
    are ranked by relative order, with no absolute threshold: BGE v1.5 scores cluster in about [0.6, 1], and
    the model card advises against fixed cut-offs.
@@ -57,6 +64,9 @@ Central, jar listings).
    - File persistence of the index is deferred to **slice 3**, alongside the catalog's file repositories
      and under the same data directory and atomic-write rules (ADR 0003 item 4).
    - Until then, every start rebuilds the index through a reconcile.
+   - *Replaced by ADR 0007 decisions 3 and 4:* production uses `FileVectorIndex`, one JSON file per
+     post, all loaded at startup and then written through. A restart keeps the index, and the startup
+     reconcile re-embeds only posts that are missing or changed. `InMemoryVectorIndex` remains for tests.
 6. **Resolution of catalog.md Q8: a pull-based query contract in `shared`, plus fingerprint reconcile.**
    - `nz.sounie.blogmcp.shared.query.CatalogPosts` (`List<CatalogPostState> currentPosts()`, JDK types
      only, sorted by post ID) is implemented by the catalog in `catalog.application` (`ListCatalogPosts`).
